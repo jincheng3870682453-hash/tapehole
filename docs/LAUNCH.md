@@ -67,8 +67,9 @@ executable but need the source and bundle the whole interpreter. torch.jit.trace
 has the same property this has: control flow gets frozen at recording time.
 Partial evaluation (Ershov 1971, Futamura 1971) is the theory this sits on.
 
-What nobody does is all of it at once: no source, no runtime, input points left
-open, and a type check at the boundary.
+As far as we could find, nobody does all of it at once: no source, no runtime,
+input points left open, and a type check at the boundary. The pieces all exist;
+the combination is what is new.
 
 Known limitation, stated up front: control flow is frozen. If the input decides
 how many times a loop runs, a different input gives a wrong answer. The tape is

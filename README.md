@@ -155,7 +155,7 @@ Numbers taken from this repository's own CI run:
 
 | | |
 |---|---|
-| Executable size | **~200 KB** (204 KB on Windows, a little smaller elsewhere) |
+| Executable size | **under 200 KB** |
 | `python` / `PYTHONHOME` / `libpython` in the binary | **0 occurrences** |
 | Output vs. the original program | **byte-identical** (line endings and UTF-8 included) |
 | Runs with `PATH` reduced to `C:\Windows\System32` | **yes** |
@@ -210,8 +210,11 @@ The mechanism is not new; the combination is.
 - **PyInstaller / Nuitka / Cython** — ship Python as an executable, but need the
   source and carry the interpreter.
 
-What nobody does is all four at once: **no source code, no Python runtime,
-input points left open, and a type check at the boundary.**
+As far as we could find, nobody does all four at once: **no source code, no
+Python runtime, input points left open, and a type check at the boundary.**
+The pieces all exist; the combination is what is new. If you know of a tool
+that does this, please open an issue — we would rather learn about it than
+miss it.
 
 ## License
 
