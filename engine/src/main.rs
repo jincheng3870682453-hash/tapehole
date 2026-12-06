@@ -116,6 +116,17 @@ fn clean_input_line(line: &str) -> String {
     line.trim_start_matches('\u{feff}').trim().to_string()
 }
 
+/// The line ending the local Python would use. Python writes CRLF on Windows
+/// and LF everywhere else, so the engine has to follow the same rule to stay
+/// byte-identical with the original program.
+fn line_ending() -> &'static str {
+    if cfg!(windows) {
+        "\r\n"
+    } else {
+        "\n"
+    }
+}
+
 fn main() {
     // The tape is compiled INTO the executable, so the EXE runs on its own.
     // Passing a path as argument 1 still lets you run a different recording.
@@ -213,8 +224,8 @@ fn main() {
                 vals.reverse();
                 let s: Vec<String> = vals.iter().map(fmt_value).collect();
                 // print immediately so the order matches the original program
-                // Python on Windows ends lines with CRLF; match it byte for byte
-                print!("{}\r\n", s.join(" "));
+                // the line ending follows the platform, like Python's own print
+                print!("{}{}", s.join(" "), line_ending());
                 let _ = io::stdout().flush();
                 // Python leaves a None on the stack after the call; the
                 // recorder emits a matching "P" to drop it later
@@ -343,6 +354,15 @@ mod tests {
     fn strings_survive_the_hex_round_trip() {
         assert_eq!(hex_decode("6e616d65203d20"), "name = ");
         assert_eq!(hex_decode("e69d8ee99bb7"), "李雷");
+    }
+
+    #[test]
+    fn the_line_ending_follows_the_platform() {
+        if cfg!(windows) {
+            assert_eq!(line_ending(), "\r\n");
+        } else {
+            assert_eq!(line_ending(), "\n");
+        }
     }
 
     #[test]

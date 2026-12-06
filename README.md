@@ -155,12 +155,16 @@ Numbers taken from this repository's own CI run:
 
 | | |
 |---|---|
-| Executable size | **208,896 bytes** (~204 KB) |
+| Executable size | **~200 KB** (204 KB on Windows, a little smaller elsewhere) |
 | `python` / `PYTHONHOME` / `libpython` in the binary | **0 occurrences** |
-| Output vs. the original Python program | **byte-identical** (incl. CRLF and UTF-8) |
+| Output vs. the original program | **byte-identical** (line endings and UTF-8 included) |
 | Runs with `PATH` reduced to `C:\Windows\System32` | **yes** |
 | Runs from an unrelated working directory | **yes** |
 | Bad input | blocked, exit code `2` |
+
+The line endings follow the platform, exactly like Python's own `print`: CRLF on
+Windows, LF on Linux and macOS. That is why the executable is byte-identical to
+the original program everywhere, not just on one operating system.
 
 ## Limitations
 
