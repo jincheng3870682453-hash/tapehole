@@ -1,0 +1,21 @@
+# Rust
+engine/target/
+**/*.rs.bk
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# tapehole build output
+dist/
+tape.txt
+engine/tape_embedded.txt
+
+# editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
