@@ -135,10 +135,11 @@ branch an `if` takes, follow the answer.
 
 ## 7. What does not work yet
 
-**`for` loops, function calls, lists.** The recorder can translate arithmetic,
-comparisons, `%`, `print`, `input`, `int()`, `float()`, local variables,
-`while` loops and `if`/`else`. Anything else stops the recorder with a
-clear error instead of quietly producing something wrong.
+**Function calls, lists, dictionaries.** The recorder can translate arithmetic,
+comparisons, `%`, `print`, `input`, `int()`, `float()`, `range()`,
+local variables, `while` loops, `for` loops over a range, and
+`if`/`else`. Anything else stops the recorder with a clear error instead of
+quietly producing something wrong.
 
 **A branch that was never taken.** If a branch needs code the recorder cannot
 translate, and the sample run never went down that road, the tape marks it:
@@ -157,8 +158,8 @@ piece.
 
 In order of value:
 
-**1. Widen what can be recorded.** The jumps are in the tape, so the next
-thing is more of the language: `for` loops over a range, function calls,
+**1. Widen what can be recorded.** The jumps and `for` loops over a range
+are in the tape, so the next thing is more of the language: function calls,
 lists, and `bool()`. Each one unlocks a new class of programs that can be
 shipped this way, and each one also removes a possible `UNREC` mark.
 

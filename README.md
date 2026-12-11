@@ -66,10 +66,10 @@ Give it different input, get a different answer — same executable:
 
 ## The control flow follows the answer
 
-The tape keeps the program's own jump structure. A `while` loop is written
-down **once**, and the tape says where to jump — so how many times the loop
-runs, and which branch an `if` takes, are decided when the program runs, not
-when it was recorded.
+The tape keeps the program's own jump structure. A `while` or `for` loop is
+written down **once**, and the tape says where to jump — so how many times the
+loop runs, and which branch an `if` takes, are decided when the program runs,
+not when it was recorded.
 
 ```python
 n = int(input("n = "))
@@ -240,12 +240,13 @@ the original program everywhere, not just on one operating system.
 
 Read this before you rely on it.
 
-**1. Not everything is in the tape yet.** The control flow that `while` and
-`if`/`else` need is in there, so the number of times a loop runs and which
-branch an `if` takes follow the answer. What is still missing: `for` loops,
-function calls other than `print`/`input`/`int`/`float`, lists,
-dictionaries, classes, exceptions. The recorder stops with a clear error
-rather than producing something wrong.
+**1. Not everything is in the tape yet.** The control flow that `while`,
+`for` and `if`/`else` need is in there, so the number of times a loop runs
+and which branch an `if` takes follow the answer. What is still missing:
+function calls other than `print`/`input`/`int`/`float`/`range`, lists,
+dictionaries, classes, exceptions, and `for` loops over anything but a
+range. The recorder stops with a clear error rather than producing something
+wrong.
 
 A branch whose condition cannot change — say `if 3 > 5` — is written down as
 the one way it can go. That is not a guess: the condition is fixed, so the

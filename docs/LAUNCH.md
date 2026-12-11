@@ -73,9 +73,10 @@ input points left open, and a type check at the boundary. The pieces all exist;
 the combination is what is new.
 
 Known limitation, stated up front: the language coverage is small. Arithmetic,
-comparisons, print, input, int(), float(), local variables, while loops and
-if/else work. for loops, function calls, lists and dictionaries do not yet —
-the recorder stops with a clear error rather than producing something wrong.
+comparisons, print, input, int(), float(), range(), local variables, while
+loops, for loops over a range, and if/else work. Function calls, lists and
+dictionaries do not yet — the recorder stops with a clear error rather than
+producing something wrong.
 The jump structure is in the tape, so the number of times a loop runs follows
 the answer, and the tape does not grow when the loop runs longer.
 
@@ -149,9 +150,9 @@ covers Windows, Linux and macOS.
 
 The jump structure is in the tape: how many times a loop runs and which branch
 an if takes follow the answer, and the tape does not get bigger when the loop
-runs longer. What is missing is language coverage — for loops, function calls
-and lists are not there yet, and the recorder stops with a clear error instead
-of quietly producing something wrong.
+runs longer. What is missing is language coverage — function calls and lists
+are not there yet, and the recorder stops with a clear error instead of
+quietly producing something wrong.
 
 This is a first release and the Rust engine is still small. I would especially
 like to hear what people would actually want to record this way — that is the

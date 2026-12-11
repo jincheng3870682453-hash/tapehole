@@ -90,9 +90,11 @@ class Slot:
 COND_JUMPS = ("POP_JUMP_IF_FALSE", "POP_JUMP_IF_TRUE")
 UNCOND_JUMPS = ("JUMP_FORWARD", "JUMP_BACKWARD", "JUMP_ABSOLUTE",
                 "JUMP_BACKWARD_NO_INTERRUPT")
+LOOP_JUMPS = ("FOR_ITER",)
 NO_STACK = ("RESUME", "NOP", "PRECALL", "COPY_FREE_VARS", "CACHE",
-            "MAKE_CELL")
+            "MAKE_CELL", "END_FOR")
 LOAD_FAST_OPS = ("LOAD_FAST", "LOAD_FAST_CHECK")
+KNOWN_GLOBALS = ("print", "input", "int", "float", "range")
 
 
 def is_cond(op):
@@ -104,7 +106,7 @@ def is_uncond(op):
 
 
 def is_branch(op):
-    return op in COND_JUMPS or op in UNCOND_JUMPS
+    return op in COND_JUMPS or op in UNCOND_JUMPS or op in LOOP_JUMPS
 
 
 def is_num(v):
@@ -233,7 +235,7 @@ class Program:
             op = last.opname
             if op in ("RETURN_VALUE", "RETURN_CONST", "RAISE_VARARGS"):
                 b.kind = "ret"
-            elif is_cond(op):
+            elif is_cond(op) or op in LOOP_JUMPS:
                 b.kind = "cond"
                 b.target = starts[self.at[last.argval].offset]
             elif is_uncond(op):
@@ -260,11 +262,64 @@ class Program:
             dyn = new
         self.dyn_var = dyn
         sites, vals, _ = self._linear(dyn)
-        self.slot = [(len(sites[i]) > 1) or dyn[i] for i in range(self.nvars)]
+        loop_vars = self._loop_vars()
+        self.slot = [(len(sites[i]) > 1) or dyn[i] or (i in loop_vars)
+                     for i in range(self.nvars)]
         self.const_val = [UNKNOWN] * self.nvars
         for i in range(self.nvars):
             if not self.slot[i] and len(sites[i]) == 1:
                 self.const_val[i] = vals[i][0]
+
+    def _loop_vars(self):
+        """The variables that are given a new value inside a loop.
+
+        Such a variable holds a different value on every round, so it has
+        to live in a slot instead of being written down as a constant.
+        """
+        loops = self._loop_blocks()
+        names = set()
+        for b in self.blocks:
+            if b.id not in loops:
+                continue
+            for ins in b.instrs:
+                if ins.opname == "STORE_FAST":
+                    names.add(ins.arg)
+        return names
+
+    def _loop_blocks(self):
+        """The blocks that sit inside a loop."""
+        found = set()
+        color = {}
+        path = []
+
+        def visit(b):
+            color[b.id] = 1
+            path.append(b)
+            for s in self._succs(b):
+                if s is None:
+                    continue
+                c = color.get(s.id, 0)
+                if c == 0:
+                    visit(s)
+                elif c == 1:
+                    # a jump back to a block still on the path: a loop
+                    i = [x.id for x in path].index(s.id)
+                    for x in path[i:]:
+                        found.add(x.id)
+            path.pop()
+            color[b.id] = 2
+
+        visit(self.blocks[0])
+        return found
+
+    def _succs(self, b):
+        """The blocks that can run after this one."""
+        out = []
+        if b.kind in ("fall", "cond") and b.fall is not None:
+            out.append(b.fall)
+        if b.kind in ("cond", "jump") and b.target is not None:
+            out.append(b.target)
+        return out
 
     def _dyn_pass(self, dyn):
         sites, _, _ = self._linear(dyn)
@@ -283,6 +338,7 @@ class Program:
         assigned = [False] * self.nvars
         stack = []
         modes = []
+        exhausted = []
         for ins in self.ins:
             at_offset[ins.offset] = list(stack)
             op = ins.opname
@@ -328,6 +384,17 @@ class Program:
                     args.append(stack.pop() if stack else Slot())
                 mode = modes.pop() if modes else None
                 stack.append(self._result(mode, args))
+            elif op == "GET_ITER":
+                v = stack.pop() if stack else Slot()
+                stack.append(Slot(UNKNOWN, v.dyn))
+            elif op == "FOR_ITER":
+                # the iterator stays on the stack and the next value is
+                # pushed on top of it; when there is no next value left the
+                # iterator is dropped and None is left behind
+                it = stack[-1] if stack else Slot()
+                exhausted.append((ins.argval, list(stack[:-1]) +
+                                  [Slot(None, False)]))
+                stack.append(Slot(UNKNOWN, it.dyn))
             elif op == "POP_TOP":
                 if stack:
                     stack.pop()
@@ -342,6 +409,9 @@ class Program:
                 pass
             else:
                 self.unsupported.add(ins.offset)
+        for target, st in exhausted:
+            if target in at_offset:
+                at_offset[target] = st
         for b in self.blocks:
             if b.start in at_offset:
                 b.entry = at_offset[b.start]
@@ -354,7 +424,7 @@ class Program:
 
     def _global(self, ins):
         name = ins.argval
-        if name in ("print", "input", "int", "float"):
+        if name in KNOWN_GLOBALS:
             return name
         if name not in self.globals:
             # a builtin such as len or range: nothing to bake in
@@ -379,6 +449,9 @@ class Program:
             if a.known and is_num(a.value):
                 return Slot(float(a.value), a.dyn)
             return Slot(UNKNOWN, a.dyn)
+        if mode == "range":
+            # how many times the loop runs is only known at run time
+            return Slot(UNKNOWN, any(a.dyn for a in args))
         if isinstance(mode, tuple) and mode[0] == "const":
             return Slot(mode[2], False)
         return Slot(UNKNOWN, False)
@@ -505,6 +578,20 @@ class Program:
                 stack.append(Slot(res, aa.dyn or bb.dyn))
                 if out is not None:
                     out.append("CMP %s" % ins.argval)
+            elif op in LOOP_JUMPS:
+                # the iterator stays on the stack; the next value goes on top
+                it = stack[-1] if stack else Slot()
+                stack.append(Slot(UNKNOWN, it.dyn))
+                # how many times the loop runs is decided when it runs
+                b.cond_dyn = True
+                b.cond_taken = False
+                if out is not None:
+                    out.append("FORITER @%d" % b.target.id)
+            elif op == "GET_ITER":
+                v = stack.pop() if stack else Slot()
+                stack.append(Slot(UNKNOWN, v.dyn))
+                if out is not None:
+                    out.append("ITER")
             elif op in COND_JUMPS:
                 v = stack.pop() if stack else Slot()
                 taken = None
@@ -576,6 +663,10 @@ class Program:
                 out[src] = "INPUT float"
             else:
                 out.append("TOFLOAT")
+        elif mode == "range":
+            if n not in (1, 2, 3):
+                raise UnsupportedOp("range with %d arguments" % n, offset)
+            out.append("RANGE %d" % n)
         elif isinstance(mode, tuple) and mode[0] == "const":
             raise UnsupportedOp("a call to " + str(mode[1]), offset)
         else:

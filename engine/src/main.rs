@@ -14,12 +14,43 @@ use std::env;
 use std::fs;
 use std::io::{self, Write};
 
+/// A range: the numbers a for loop walks over.
+#[derive(Clone, Debug, PartialEq)]
+struct RangeVal {
+    start: i64,
+    stop: i64,
+    step: i64,
+    pos: i64,
+}
+
+impl RangeVal {
+    /// The next number of the range, if there is one left.
+    fn next_value(&self) -> Option<i64> {
+        if self.step > 0 {
+            if self.pos < self.stop {
+                Some(self.pos)
+            } else {
+                None
+            }
+        } else if self.step < 0 {
+            if self.pos > self.stop {
+                Some(self.pos)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Value {
     I(i64),
     F(f64),
     B(bool),
     S(String),
+    R(RangeVal),
     N,
 }
 
@@ -73,6 +104,7 @@ fn fmt_value(v: &Value) -> String {
             }
         }
         Value::S(s) => s.clone(),
+        Value::R(r) => format!("range({}, {}, {})", r.start, r.stop, r.step),
         Value::N => "None".to_string(),
     }
 }
@@ -89,7 +121,19 @@ fn to_f(v: &Value) -> f64 {
             }
         }
         Value::S(_) => 0.0,
+        Value::R(_) => 0.0,
         Value::N => 0.0,
+    }
+}
+
+/// A range needs whole numbers.
+fn whole(v: &Value) -> i64 {
+    match v {
+        Value::I(i) => *i,
+        _ => {
+            eprintln!("[engine] a range needs whole numbers");
+            std::process::exit(2);
+        }
     }
 }
 
@@ -533,6 +577,85 @@ fn main() {
                     }
                 }
             }
+            "RANGE" => {
+                // the bounds sit on the stack: stop, then start, then step
+                let n: usize = arg.parse().unwrap();
+                let r = match n {
+                    1 => {
+                        let stop = stack.pop().expect("stack underflow");
+                        RangeVal {
+                            start: 0,
+                            stop: whole(&stop),
+                            step: 1,
+                            pos: 0,
+                        }
+                    }
+                    2 => {
+                        let stop = stack.pop().expect("stack underflow");
+                        let start = stack.pop().expect("stack underflow");
+                        let s = whole(&start);
+                        RangeVal {
+                            start: s,
+                            stop: whole(&stop),
+                            step: 1,
+                            pos: s,
+                        }
+                    }
+                    _ => {
+                        let step = stack.pop().expect("stack underflow");
+                        let stop = stack.pop().expect("stack underflow");
+                        let start = stack.pop().expect("stack underflow");
+                        let s = whole(&start);
+                        RangeVal {
+                            start: s,
+                            stop: whole(&stop),
+                            step: whole(&step),
+                            pos: s,
+                        }
+                    }
+                };
+                stack.push(Value::R(r));
+            }
+            "ITER" => {
+                let v = stack.pop().expect("stack underflow");
+                match v {
+                    Value::R(r) => {
+                        let mut it = r.clone();
+                        it.pos = it.start;
+                        stack.push(Value::R(it));
+                    }
+                    _ => {
+                        eprintln!("[engine] only a range can be looped over");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "FORITER" => {
+                let r = match stack.last() {
+                    Some(Value::R(r)) => r.clone(),
+                    _ => {
+                        eprintln!("[engine] only a range can be looped over");
+                        std::process::exit(2);
+                    }
+                };
+                match r.next_value() {
+                    Some(x) => {
+                        let step = r.step;
+                        let n = stack.len();
+                        if let Some(Value::R(r2)) = stack.get_mut(n - 1) {
+                            r2.pos += step;
+                        }
+                        stack.push(Value::I(x));
+                    }
+                    None => {
+                        // no numbers left: drop the iterator, leave None
+                        stack.pop();
+                        stack.push(Value::N);
+                        pc = jump_to(&line_at, &arg);
+                        continue;
+                    }
+                }
+            }
             "JMP" => {
                 pc = jump_to(&line_at, &arg);
                 continue;
@@ -607,6 +730,45 @@ mod tests {
         assert_eq!(arithmetic("*", &Value::I(4), &Value::I(3)), Value::I(12));
         assert_eq!(arithmetic("//", &Value::I(7), &Value::I(3)), Value::I(2));
         assert_eq!(arithmetic("%", &Value::I(7), &Value::I(3)), Value::I(1));
+    }
+
+    #[test]
+    fn a_range_walks_over_its_numbers() {
+        let up = RangeVal {
+            start: 0,
+            stop: 5,
+            step: 1,
+            pos: 0,
+        };
+        assert_eq!(up.next_value(), Some(0));
+        let by_two = RangeVal {
+            start: 2,
+            stop: 8,
+            step: 2,
+            pos: 2,
+        };
+        assert_eq!(by_two.next_value(), Some(2));
+        let down = RangeVal {
+            start: 8,
+            stop: 2,
+            step: -2,
+            pos: 8,
+        };
+        assert_eq!(down.next_value(), Some(8));
+        let empty = RangeVal {
+            start: 0,
+            stop: 0,
+            step: 1,
+            pos: 0,
+        };
+        assert_eq!(empty.next_value(), None);
+        let past = RangeVal {
+            start: 0,
+            stop: 3,
+            step: 1,
+            pos: 3,
+        };
+        assert_eq!(past.next_value(), None);
     }
 
     #[test]

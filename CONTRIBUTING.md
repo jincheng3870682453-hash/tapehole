@@ -32,8 +32,8 @@ against Python. It is the same check CI runs.
 These are the things most likely to come up. They are listed in the README
 too:
 
-- The language coverage is small (see limitation 1 in the README). `for`
-  loops, function calls and lists are not in the tape yet.
+- The language coverage is small (see limitation 1 in the README). Function
+  calls, lists and dictionaries are not in the tape yet.
 - Only a single function is recorded.
 - Lists, dictionaries, function calls and `for` loops are not supported yet.
 

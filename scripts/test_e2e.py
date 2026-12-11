@@ -154,8 +154,37 @@ def main():
             shown = eo.decode("utf-8", "replace").strip().replace("\n", " | ")
             print("    ok   %s -> %s" % (label, shown))
 
+    print("checking that a for loop follows the answer")
+    # A for loop over a range: the number of rounds is decided when it runs.
+    forloop = os.path.join(ROOT, "examples", "forloop.py")
+    proc = sh([sys.executable, os.path.join(ROOT, "scripts", "build.py"),
+               "--target", forloop,
+               "--inputs", os.path.join(ROOT, "examples", "forloop.inputs.json"),
+               "--out", os.path.join(ROOT, "dist", "tapehole_forloop")],
+              cwd=ROOT)
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stdout.decode("utf-8", "replace"))
+        sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
+        raise SystemExit("the build of the for loop example failed")
+
+    fexe = os.path.join(ROOT, "dist", "tapehole_forloop")
+    if sys.platform == "win32":
+        fexe += ".exe"
+
+    for n in ["0", "1", "3", "7", "25"]:
+        stdin_text = n + "\n"
+        ec, eo, _ = run_exe(fexe, stdin_text, ROOT)
+        pc, po, _ = run_python(forloop, stdin_text, ROOT)
+        label = "n=%s" % n
+        if ec != pc or eo != po:
+            failures.append("for loop %s: exe=%r py=%r" % (label, eo, po))
+            print("    FAIL %s" % label)
+        else:
+            shown = eo.decode("utf-8", "replace").strip().replace("\n", " | ")
+            print("    ok   %s -> %s" % (label, shown))
+
     print("checking that the executable carries no interpreter runtime")
-    for name in (exe, bexe):
+    for name in (exe, bexe, fexe):
         with open(name, "rb") as f:
             blob = f.read()
         for needle in FORBIDDEN:

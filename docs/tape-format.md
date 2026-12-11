@@ -35,6 +35,9 @@ recorded function, slot 1 the second, and so on.
 | `JMP <line>` | jump to that line of the tape |
 | `JMPF <line>` | pop a yes/no value; jump to that line when it is false |
 | `JMPT <line>` | pop a yes/no value; jump to that line when it is true |
+| `RANGE <n>` | pop `n` bounds and push a range of numbers |
+| `ITER` | pop a range and push an iterator over it |
+| `FORITER <line>` | take the next number of the iterator; jump to that line when there is none |
 | `UNREC <text>` | a branch that was never recorded; running it stops the program |
 | `RET` | stop |
 
@@ -153,6 +156,22 @@ JMP 14
 
 Line 22 is the body of the loop, written down once. Line 34 jumps back to it.
 The program that reads this tape is the program the original author wrote.
+
+## The for loop
+
+A `for` loop over a `range()` becomes three instructions:
+
+```
+LOADD 0          <- the number of rounds
+RANGE 1          <- a range of that many numbers
+ITER             <- an iterator over it
+FORITER 17       <- the next number, or jump to the end when there is none
+```
+
+`RANGE 1` takes the stop, `RANGE 2` takes the start and the stop, `RANGE 3`
+takes the start, the stop and the step. The number of rounds is worked out
+when the program runs, so the same tape walks a different number of numbers
+for a different answer.
 
 ## When a branch cannot be translated
 
