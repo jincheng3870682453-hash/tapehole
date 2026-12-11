@@ -191,7 +191,7 @@ total = 7.5
 
 | | |
 |---|---|
-| EXE 大小 | 约 220 KB |
+| EXE 大小 | 约 225 KB |
 | 二进制里 `python`、`PYTHONHOME`、`libpython`、`site-packages` | 0 |
 | 输出和原程序比 | 字节级一致，含换行符和 UTF-8 中文 |
 | 在别的工作目录运行 | 可以 |
