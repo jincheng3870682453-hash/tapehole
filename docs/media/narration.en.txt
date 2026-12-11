@@ -1,0 +1,14 @@
+PyInstaller gives you a forty megabyte executable. Nuitka gives you twenty. Both of them want your source code.
+tapehole takes another route. It runs your program once and records what it did, jumps included.
+Where the program asked a human for something, the recording leaves a hole instead of the answer.
+Values that depend on that answer live in slots, not constants, so the same recording still works when someone types something different.
+The recording is compiled into a small Rust engine and embedded into the binary.
+What comes out is about two hundred and sixty kilobytes. No source code. No Python runtime.
+It still asks for input where the original asked.
+And it checks the type before letting the program continue.
+Here it is refusing a decimal number that is not a decimal, and stopping with exit code two.
+How many times a loop runs is decided while the program runs, not baked into the file.
+The output is byte identical to the original Python program, line endings and UTF eight included.
+What is still missing is dictionaries, classes, exceptions and comprehensions.
+The recorder stops with an error on those, rather than quietly producing something wrong.
+The source is on GitHub. The link is on screen.

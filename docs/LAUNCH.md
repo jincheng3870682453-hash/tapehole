@@ -6,6 +6,26 @@ Repository: https://github.com/jincheng3870682453-hash/tapehole
 
 ---
 
+## 0. The clip
+
+There are three files that go with the posts:
+
+| file | what it is |
+|---|---|
+| `docs/media/demo-en.mp4` | 78 seconds, with the English narration |
+| `docs/media/demo-zh.mp4` | 88 seconds, with the Chinese narration |
+| `docs/media/demo.gif` | the same session without the sound, for the places that take a picture |
+
+The video is the build, the questions, and the moment the gate stops a
+decimal that is not a decimal. Everything in it is a real run: the numbers
+came out of the recorder and out of the finished executable.
+
+The narration is in `docs/media/narration.en.txt` and
+`docs/media/narration.zh.txt`, and `scripts/make_video.py` puts the video
+back together from the pictures and the recording.
+
+---
+
 ## 1. Hacker News
 
 The title has to start with "Show HN". Keep the body short and specific. People here punish marketing and reward a man page.
@@ -32,7 +52,7 @@ That recording is compiled into a small Rust engine. The result is one
 binary that carries its program inside itself:
 
   * no source code needed, only the ability to run it once
-  * no Python runtime bundled, about 210 KB
+  * no Python runtime bundled, about 260 KB
   * it asks for input where the original did
   * it checks the type before letting the program continue
 
@@ -67,8 +87,11 @@ the recording says where to jump, so the number of rounds and the branch
 taken are decided while the program runs. That is the part I had to build
 twice.
 
-What is missing: function calls, lists, dictionaries, exceptions. The recorder
-stops with an error on those rather than producing something wrong.
+Functions of the program's own come along too, recursion included, and so do
+lists: a literal, a place in it, len(), append(), and a for loop over one.
+
+What is missing: dictionaries, classes, exceptions, comprehensions. The
+recorder stops with an error on those rather than producing something wrong.
 
 PyInstaller and Nuitka ship Python as an executable but need the source and
 bundle the whole interpreter. torch.jit.trace bakes in the control flow it
@@ -119,7 +142,7 @@ leaves a hole instead of the answer. Anything derived from that answer lives
 in a slot, so the same recording still works when the human types something
 different. The recording is then compiled into a small Rust engine.
 
-The result is one ~210 KB binary with no Python runtime inside. It still asks
+The result is one ~260 KB binary with no Python runtime inside. It still asks
 for input where the original did, and it type-checks the input before
 continuing:
 
@@ -147,8 +170,12 @@ froze it, so a loop was written out once per iteration. The tape keeps the
 jumps now, so a loop is written down once and the number of rounds follows
 the answer.
 
-What is missing: function calls, lists, dictionaries, exceptions. The recorder
-stops with an error on those instead of quietly producing something wrong.
+Functions of the program's own come along too, recursion included, and so do
+lists: a literal, a place in it, len(), append(), and a for loop over one.
+
+What is missing: dictionaries, classes, exceptions, comprehensions. The
+recorder stops with an error on those instead of quietly producing something
+wrong.
 
 This is a first release and the Rust engine is still small. I would especially
 like to hear what people would actually want to record this way. That is the
@@ -180,8 +207,8 @@ arithmetic, the comparisons, the jumps and the type checks.
 ```text
 tapehole: turn a running Python program into a standalone executable.
 
-No source needed, no Python runtime bundled (~210 KB), and the input points
-stay open with a type check in front of them.
+No source needed, no Python runtime bundled (~260 KB), and the input points
+stay open with a type check in front of them. Functions and lists come along.
 
 https://github.com/jincheng3870682453-hash/tapehole
 ```

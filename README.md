@@ -53,6 +53,14 @@ $ echo $?
 2
 ```
 
+## Watch it
+
+![the finished executable asking for input, and refusing a bad value](docs/media/demo.gif)
+
+The build, the questions, and the moment the gate stops a decimal that is not
+a decimal. The same clip with the sound is in `docs/media/demo-en.mp4`, and
+there is a Chinese one next to it.
+
 ## The loops follow the answer
 
 The first version froze the control flow at recording time. A loop was written out once per iteration, so a program recorded with ```n=3``` kept adding three numbers no matter what you typed afterwards.
@@ -227,7 +235,7 @@ Numbers from this repository's own CI:
 
 | | |
 |---|---|
-| Executable size | about 255 KB |
+| Executable size | about 260 KB |
 | ```python```, ```PYTHONHOME```, ```libpython```, ```site-packages``` in the binary | 0 |
 | Output against the original program | byte-identical, line endings and UTF-8 included |
 | Runs from an unrelated working directory | yes |
@@ -242,7 +250,7 @@ Line endings follow the platform the way Python's own ```print``` does, CRLF on 
 
 ## What does not work yet
 
-Lists, dictionaries, classes and exception handling. ```for``` over anything but a range. Calling a function that lives in another file. The recorder stops with an error on those instead of quietly producing something wrong.
+Dictionaries, classes and exception handling. List comprehensions, slicing and tuples. Calling a function that lives in another file. The recorder stops with an error on those instead of quietly producing something wrong.
 
 A branch whose condition cannot change, ```if 3 > 5``` for instance, is written down as the one way it can go. The condition is fixed, so the answer never changes either.
 

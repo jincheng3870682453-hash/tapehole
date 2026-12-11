@@ -31,20 +31,24 @@ OK = "0x7EE787"
 ERR = "0xF472B6"
 
 LINES = [
-    ("$ python -m tapehole build examples/demo.py", CMD),
-    ("1/3 recording examples/demo.py", OUT_C),
-    ("[recorder] 35 instructions, 3 holes, 1 jump, 7 blocks, "
+    ("tapehole  examples\\\\demo.py", CMD),
+    ("", OUT_C),
+    ("  recording", DIM),
+    ("    35 instructions, 3 holes, 1 jump, 7 blocks, "
      "1 function, 5 slots", DIM),
-    ("2/3 compiling the native engine", OUT_C),
-    ("3/3 done", OUT_C),
-    ("    tapehole.exe  (254 KB)", OK),
-    ("$ ./tapehole.exe", CMD),
+    ("  compiling", DIM),
+    ("    the native engine", DIM),
+    ("  packaging", DIM),
+    ("    dist\\\\tapehole.exe  (260 KB)", OK),
+    ("", OUT_C),
+    ("done", OK),
+    ("$ ./dist/tapehole.exe", CMD),
     ("name = zoe", OUT_C),
     ("n = 6", OUT_C),
     ("rate = 2.5", OUT_C),
     ("hello zoe", OK),
     ("total = 30.0", OK),
-    ("$ ./tapehole.exe", CMD),
+    ("$ ./dist/tapehole.exe", CMD),
     ("name = zoe", OUT_C),
     ("n = 6", OUT_C),
     ("rate = abc", OUT_C),
@@ -54,8 +58,8 @@ LINES = [
 ]
 
 # When each line turns up, in frames.
-TIMING = [0, 8, 16, 30, 40, 46, 58, 66, 78, 88, 98, 108, 120, 132, 142, 152,
-          168, 176]
+TIMING = [0, 4, 8, 14, 26, 32, 40, 46, 54, 58, 70, 78, 86, 94, 104, 112,
+          124, 132, 140, 148, 160, 172]
 HOLD = 40
 
 
@@ -100,13 +104,13 @@ def filters(reveal=True):
         "fontcolor=0x64748B" % esc(FONT),
     ]
     for n, (_, colour) in enumerate(LINES):
-        y = 126 + n * 28
+        y = 118 + n * 26
         when = ""
         if reveal:
             when = ":enable='gte(n\\,%d)'" % TIMING[n]
         parts.append(
             "drawtext=fontfile=%s:textfile=%s:"
-            "x=90:y=%d:fontsize=21:fontcolor=%s%s"
+            "x=90:y=%d:fontsize=20:fontcolor=%s%s"
             % (esc(FONT), esc(os.path.join(TEXT, "line%02d.txt" % n)),
                y, colour, when))
     return ",".join(parts)

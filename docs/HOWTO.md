@@ -152,11 +152,13 @@ branch an `if` takes, follow the answer.
 
 ## 7. What does not work yet
 
-**Function calls, lists, dictionaries.** The recorder can translate arithmetic,
+**Dictionaries, classes, exceptions.** The recorder can translate arithmetic,
 comparisons, `%`, `print`, `input`, `int()`, `float()`, `range()`,
-local variables, `while` loops, `for` loops over a range, and
-`if`/`else`. Anything else stops the recorder with a clear error instead of
-quietly producing something wrong.
+`len()`, local variables, `while` loops, `for` loops over a range or a
+list, lists with `append`, reading and writing a place in a list,
+`if`/`else`, and functions of the program's own, recursion included.
+Anything else stops the recorder with a clear error instead of quietly
+producing something wrong.
 
 **A branch that was never taken.** If a branch needs code the recorder cannot
 translate, and the sample run never went down that road, the tape marks it:
@@ -175,10 +177,11 @@ piece.
 
 In order of value:
 
-**1. Widen what can be recorded.** The jumps and `for` loops over a range
-are in the tape, so the next thing is more of the language: function calls,
-lists, and `bool()`. Each one unlocks a new class of programs that can be
-shipped this way, and each one also removes a possible `UNREC` mark.
+**1. Widen what can be recorded.** The jumps, the functions and the lists are
+in the tape, so the next thing is more of the language: dictionaries,
+classes, exceptions, and `bool()`. Each one unlocks a new class of programs
+that can be shipped this way, and each one also removes a possible `UNREC`
+mark.
 
 **2. Let the gate learn from the program.** Right now the hole type comes
 from the source code at recording time. Once the engine knows how a value is

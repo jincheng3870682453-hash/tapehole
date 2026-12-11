@@ -36,8 +36,13 @@ recorded function, slot 1 the second, and so on.
 | `JMPF <line>` | pop a yes/no value; jump to that line when it is false |
 | `JMPT <line>` | pop a yes/no value; jump to that line when it is true |
 | `RANGE <n>` | pop `n` bounds and push a range of numbers |
-| `ITER` | pop a range and push an iterator over it |
-| `FORITER <line>` | take the next number of the iterator; jump to that line when there is none |
+| `LIST <n>` | pop `n` values and push them as a list |
+| `SUBSCR` | pop an index and a list, push the thing at that place |
+| `STORESUBSCR` | pop a value, an index and a list, put the value into the list |
+| `LEN` | pop a list, push how many things it holds |
+| `APPEND` | pop a value and a list, add the value to the end of the list |
+| `ITER` | pop a range or a list and push an iterator over it |
+| `FORITER <line>` | take the next thing from the iterator; jump to that line when there is none |
 | `UNREC <text>` | a branch that was never recorded; running it stops the program |
 | `RET` | stop |
 
@@ -209,6 +214,43 @@ list grows on the way in and shrinks on the way out.
 The result comes back on the stack. A function that returns nothing leaves
 nothing there.
 
+## Lists
+
+A list is a thing that can change, so it is never written down as a constant.
+It lives in a slot, and the slot holds the list itself.
+
+```
+C i 10
+C i 20
+C i 30
+LIST 3          <- the three numbers, as a list
+STORED 1
+```
+
+Reading and writing a place in it are two instructions:
+
+```
+LOADD 1         <- the list
+C i 0           <- the place
+SUBSCR          <- the thing that is there
+```
+
+`STORESUBSCR` does the same with a value on top, and puts that value into the
+list. `LEN` pushes how many things the list holds, and `APPEND` puts one
+more at the end.
+
+A `for` loop over a list is the same three instructions as over a range, with
+`ITER` making an iterator over the list:
+
+```
+LOADD 1
+ITER
+FORITER 22
+```
+
+The iterator keeps its place in the list, so a loop over a list that grows
+while it is walked sees the new things, the way Python does it.
+
 ## The for loop
 
 A `for` loop over a `range()` becomes three instructions:
@@ -261,7 +303,7 @@ one way it can go. That is not a guess: the condition is fixed.
 
 A branch that *can* change keeps both sides, even if the sample run only went
 down one of them. If that other side needs code the recorder cannot translate
-(so far: function calls, lists), the tape marks it:
+(so far: dictionaries and classes), the tape marks it:
 
 ```
 UNREC FOR_ITER at offset 124
