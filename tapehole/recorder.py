@@ -87,6 +87,27 @@ class Slot:
         return self.value is not UNKNOWN
 
 
+class ListVal:
+    """A list the recorder carries through the program.
+
+    A list can change while the program runs, so a variable that holds
+    one is never written down as a constant: it lives in a slot.
+    """
+
+    __slots__ = ("items",)
+
+    def __init__(self, items):
+        self.items = list(items)
+
+    def __repr__(self):
+        return "ListVal(%r)" % (self.items,)
+
+
+def plain_const(v):
+    """Whether a value can be written down as a constant."""
+    return v is None or isinstance(v, (bool, int, float, str))
+
+
 COND_JUMPS = ("POP_JUMP_IF_FALSE", "POP_JUMP_IF_TRUE")
 UNCOND_JUMPS = ("JUMP_FORWARD", "JUMP_BACKWARD", "JUMP_ABSOLUTE",
                 "JUMP_BACKWARD_NO_INTERRUPT")
@@ -94,7 +115,7 @@ LOOP_JUMPS = ("FOR_ITER",)
 NO_STACK = ("RESUME", "NOP", "PRECALL", "COPY_FREE_VARS", "CACHE",
             "MAKE_CELL", "END_FOR", "EXTENDED_ARG")
 LOAD_FAST_OPS = ("LOAD_FAST", "LOAD_FAST_CHECK")
-KNOWN_GLOBALS = ("print", "input", "int", "float", "range")
+KNOWN_GLOBALS = ("print", "input", "int", "float", "range", "len")
 
 
 def is_cond(op):
@@ -207,6 +228,7 @@ class Program:
         self.at = {}
         for i in self.ins:
             self.at[i.offset] = i
+        self.list_folds, self.fold_skip = self._find_list_folds()
         self.vnames = list(code.co_varnames)
         self.nvars = len(self.vnames)
         # the arguments come from whoever calls the function
@@ -273,6 +295,36 @@ class Program:
     def _add_block(self, instrs):
         self.blocks.append(Block(len(self.blocks), instrs))
 
+    def _find_list_folds(self):
+        """Find the list literals the compiler wrote down as a tuple.
+
+        A list of nothing but constants is folded by the compiler into an
+        empty list and a tuple that is added to it. The recorder takes
+        that apart again, so the tape holds the list the same way it
+        holds every other one.
+
+        Returns the folds, and the instructions that belong to one.
+        """
+        folds = {}
+        skip = set()
+        ins = self.ins
+        n = 0
+        while n < len(ins):
+            i = ins[n]
+            if i.opname == "BUILD_LIST" and i.arg == 0 and n + 2 < len(ins):
+                a = ins[n + 1]
+                b = ins[n + 2]
+                if (a.opname == "LOAD_CONST" and isinstance(a.argval, tuple)
+                        and b.opname == "LIST_EXTEND" and b.arg == 1
+                        and all(plain_const(v) for v in a.argval)):
+                    folds[i.offset] = a.argval
+                    skip.add(a.offset)
+                    skip.add(b.offset)
+                    n += 3
+                    continue
+            n += 1
+        return folds, skip
+
     # ----------------------------------------------------------- what is live
     def _analyse(self):
         """Work out which variables depend on the human, and which are fixed."""
@@ -289,12 +341,39 @@ class Program:
             dyn[i] = True
         sites, vals, _ = self._linear(dyn)
         loop_vars = self._loop_vars()
+        list_vars = self._list_vars(vals)
         self.slot = [(len(sites[i]) > 1) or dyn[i] or (i in loop_vars)
+                     or (i in list_vars) or self._not_known(vals[i])
                      for i in range(self.nvars)]
         self.const_val = [UNKNOWN] * self.nvars
         for i in range(self.nvars):
             if not self.slot[i] and len(sites[i]) == 1:
                 self.const_val[i] = vals[i][0]
+
+    def _not_known(self, vals):
+        """Whether the recorder could not work out what a variable holds.
+
+        A value it does not know cannot be written down, so the variable
+        lives in a slot and the value is worked out when the program runs.
+        """
+        for v in vals:
+            if v is UNKNOWN:
+                return True
+        return False
+
+    def _list_vars(self, vals):
+        """The variables that hold a list.
+
+        A list is a thing that can change, so it cannot be written down
+        as a constant. The variable that holds it lives in a slot.
+        """
+        names = set()
+        for i in range(self.nvars):
+            for v in vals[i]:
+                if isinstance(v, ListVal):
+                    names.add(i)
+                    break
+        return names
 
     def _loop_vars(self):
         """The variables that are given a new value inside a loop.
@@ -368,8 +447,38 @@ class Program:
         for ins in self.ins:
             at_offset[ins.offset] = list(stack)
             op = ins.opname
+            if ins.offset in self.fold_skip:
+                # the list is built in one go, further down
+                continue
             if op == "LOAD_CONST":
                 stack.append(Slot(ins.argval, False))
+            elif op == "BUILD_LIST":
+                fold = self.list_folds.get(ins.offset)
+                if fold is not None:
+                    stack.append(Slot(ListVal(fold), False))
+                else:
+                    items, moved = self._list_items(ins, stack)
+                    stack.append(Slot(ListVal(items), moved))
+            elif op == "BINARY_SUBSCR":
+                if stack:
+                    stack.pop()
+                if stack:
+                    stack.pop()
+                # what a list holds is only known when the program runs
+                stack.append(Slot(UNKNOWN, True))
+            elif op == "STORE_SUBSCR":
+                if stack:
+                    stack.pop()
+                if stack:
+                    stack.pop()
+                if stack:
+                    stack.pop()
+            elif op == "LOAD_ATTR":
+                try:
+                    modes.append(self._attr(ins))
+                except UnsupportedOp:
+                    self.unsupported.add(ins.offset)
+                    modes.append(None)
             elif op in LOAD_FAST_OPS:
                 stack.append(self._read_fast(ins.arg, dyn, cur_val, assigned))
             elif op == "LOAD_FAST_LOAD_FAST":
@@ -414,6 +523,12 @@ class Program:
                     for a in reversed(args):
                         stack.append(a)
                     stack.append(Slot(UNKNOWN, any(a.dyn for a in args)))
+                elif mode == "append":
+                    # the object the method belongs to sits under the
+                    # argument, and the call leaves None behind
+                    if stack:
+                        stack.pop()
+                    stack.append(Slot(None, False))
                 else:
                     stack.append(self._result(mode, args))
             elif op == "GET_ITER":
@@ -453,6 +568,15 @@ class Program:
                 b.entry = at_offset[b.start]
         return sites, vals, at_offset
 
+    def _list_items(self, ins, stack):
+        """The values a list literal is made of, taken off the stack."""
+        vals = []
+        for _ in range(ins.arg):
+            vals.append(stack.pop() if stack else Slot())
+        vals.reverse()
+        return ([s.value for s in vals],
+                any(s.dyn for s in vals))
+
     def _read_fast(self, i, dyn, cur_val, assigned):
         if dyn[i]:
             return Slot(UNKNOWN, True)
@@ -473,6 +597,15 @@ class Program:
             return info
         raise UnsupportedOp("the global " + str(name), ins.offset)
 
+    def _attr(self, ins):
+        """A method on an object. Only append on a list is known."""
+        name = ins.argval
+        if name == "append" and ins.arg & 1:
+            # the low bit says the method takes the object as its first
+            # argument, which is how a call to append arrives here
+            return "append"
+        raise UnsupportedOp("the attribute " + str(name), ins.offset)
+
     def _result(self, mode, args):
         if mode == "print":
             return Slot(None, False)
@@ -491,6 +624,9 @@ class Program:
         if mode == "range":
             # how many times the loop runs is only known at run time
             return Slot(UNKNOWN, any(a.dyn for a in args))
+        if mode == "len":
+            # how long the list is depends on what the program does
+            return Slot(UNKNOWN, True)
         if isinstance(mode, tuple) and mode[0] == "const":
             return Slot(mode[2], False)
         return Slot(UNKNOWN, False)
@@ -702,10 +838,52 @@ class Program:
         modes = []
         for ins in b.instrs:
             op = ins.opname
+            if ins.offset in self.fold_skip:
+                # the list is built in one go, further down
+                continue
             if op == "LOAD_CONST":
+                if isinstance(ins.argval, tuple):
+                    raise UnsupportedOp("a tuple", ins.offset)
                 stack.append(Slot(ins.argval, False))
                 if out is not None:
                     out.append(const_line(ins.argval))
+            elif op == "BUILD_LIST":
+                fold = self.list_folds.get(ins.offset)
+                if fold is not None:
+                    stack.append(Slot(ListVal(fold), False))
+                    if out is not None:
+                        for v in fold:
+                            out.append(const_line(v))
+                        out.append("LIST %d" % len(fold))
+                else:
+                    items, moved = self._list_items(ins, stack)
+                    for v in items:
+                        if isinstance(v, ListVal):
+                            raise UnsupportedOp("a list inside a list",
+                                                ins.offset)
+                    stack.append(Slot(ListVal(items), moved))
+                    if out is not None:
+                        out.append("LIST %d" % len(items))
+            elif op == "BINARY_SUBSCR":
+                if stack:
+                    stack.pop()
+                if stack:
+                    stack.pop()
+                # what a list holds is only known when the program runs
+                stack.append(Slot(UNKNOWN, True))
+                if out is not None:
+                    out.append("SUBSCR")
+            elif op == "STORE_SUBSCR":
+                if stack:
+                    stack.pop()
+                if stack:
+                    stack.pop()
+                if stack:
+                    stack.pop()
+                if out is not None:
+                    out.append("STORESUBSCR")
+            elif op == "LOAD_ATTR":
+                modes.append(self._attr(ins))
             elif op in LOAD_FAST_OPS:
                 i = ins.arg
                 stack.append(self._fast_slot(i))
@@ -790,6 +968,17 @@ class Program:
                     if out is not None:
                         out.append("CALL @p%d %d %d"
                                    % (mode.index, mode.base, n))
+                elif mode == "append":
+                    if n != 1:
+                        raise UnsupportedOp("append with %d arguments" % n,
+                                            ins.offset)
+                    # the object the method belongs to sits under the
+                    # argument, and the call leaves None behind
+                    if stack:
+                        stack.pop()
+                    stack.append(Slot(None, False))
+                    if out is not None:
+                        out.append("APPEND")
                 else:
                     res = self._result(mode, args)
                     stack.append(res)
@@ -850,6 +1039,10 @@ class Program:
             if n not in (1, 2, 3):
                 raise UnsupportedOp("range with %d arguments" % n, offset)
             out.append("RANGE %d" % n)
+        elif mode == "len":
+            if n != 1:
+                raise UnsupportedOp("len with %d arguments" % n, offset)
+            out.append("LEN")
         elif isinstance(mode, tuple) and mode[0] == "const":
             raise UnsupportedOp("a call to " + str(mode[1]), offset)
         else:
@@ -1067,6 +1260,9 @@ def peephole(lines):
 
 def const_line(v):
     """One tape line for a constant."""
+    if isinstance(v, ListVal):
+        # a list can change, so it never becomes a constant
+        raise RecorderError("a list cannot be written down as a constant")
     if isinstance(v, bool):
         return "C b %d" % (1 if v else 0)
     if isinstance(v, int):

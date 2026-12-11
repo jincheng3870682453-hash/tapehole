@@ -8,6 +8,7 @@ The point of this test is the promise tapehole makes:
   * bad input is stopped by the gate in front of the input hole
   * the type at a hole can be changed without recording again
 """
+import json
 import os
 import subprocess
 import sys
@@ -27,6 +28,57 @@ FORBIDDEN = (
     b"cpython",
 )
 
+# Small programs that use lists, one thing at a time.
+LIST_CONSTANTS = """def run():
+    x = [1, 2, 3]
+    print(x)
+    print(x[0])
+    print(len(x))
+    x.append(4)
+    print(x)
+    total = 0
+    for v in x:
+        total = total + v
+    print(total)
+    return total
+
+
+if __name__ == "__main__":
+    run()
+"""
+
+LIST_TYPED = """def run():
+    n = int(input("n = "))
+    x = [n, n * 2]
+    print(x)
+    print(x[0])
+    print(len(x))
+    total = 0
+    for v in x:
+        total = total + v
+    print(total)
+    return total
+
+
+if __name__ == "__main__":
+    run()
+"""
+
+LIST_ITEM = """def run():
+    n = int(input("n = "))
+    i = int(input("i = "))
+    x = [1, 2, 3]
+    x[i] = n
+    print(x)
+    print(x[i])
+    print(len(x))
+    return x
+
+
+if __name__ == "__main__":
+    run()
+"""
+
 
 def sh(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, **kw)
@@ -44,6 +96,39 @@ def run_python(script, stdin_text, cwd):
     data = stdin_text.encode("utf-8")
     proc = subprocess.run([sys.executable, script], input=data, capture_output=True, cwd=cwd)
     return proc.returncode, proc.stdout, proc.stderr
+
+
+def build_program(source, name, samples):
+    """Write a small program and build an executable out of it."""
+    work = tempfile.mkdtemp(prefix="tapehole-e2e-")
+    path = os.path.join(work, name + ".py")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(source)
+    inputs = os.path.join(work, name + ".inputs.json")
+    with open(inputs, "w", encoding="utf-8") as f:
+        f.write(json.dumps(samples))
+    proc = sh([sys.executable, os.path.join(ROOT, "scripts", "build.py"),
+               "--target", path,
+               "--inputs", inputs,
+               "--out", os.path.join(ROOT, "dist", "tapehole_" + name)],
+              cwd=ROOT)
+    exe = os.path.join(ROOT, "dist", "tapehole_" + name)
+    if sys.platform == "win32":
+        exe += ".exe"
+    return path, exe, proc
+
+
+def check_same(exe, script, stdin_text, label, failures):
+    """The executable has to say exactly what the original program says."""
+    ec, eo, _ = run_exe(exe, stdin_text, ROOT)
+    pc, po, _ = run_python(script, stdin_text, ROOT)
+    if ec != pc or eo != po:
+        failures.append("%s: exe=%r py=%r" % (label, eo, po))
+        print("    FAIL %s" % label)
+        return False
+    shown = eo.decode("utf-8", "replace").strip().replace("\n", " | ")
+    print("    ok   %s -> %s" % (label, shown))
+    return True
 
 
 def main():
@@ -212,6 +297,62 @@ def main():
         else:
             shown = eo.decode("utf-8", "replace").strip().replace("\n", " | ")
             print("    ok   %s -> %s" % (label, shown))
+
+    print("checking that a program with lists follows the answer")
+    # A list of constants, a list made from what the human typed, an item
+    # written and read back, the length of a list, an item added to the end,
+    # and a loop over a list.
+    lists = os.path.join(ROOT, "examples", "lists.py")
+    proc = sh([sys.executable, os.path.join(ROOT, "scripts", "build.py"),
+               "--target", lists,
+               "--inputs", os.path.join(ROOT, "examples", "lists.inputs.json"),
+               "--out", os.path.join(ROOT, "dist", "tapehole_lists")],
+              cwd=ROOT)
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stdout.decode("utf-8", "replace"))
+        sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
+        raise SystemExit("the build of the lists example failed")
+
+    lexe = os.path.join(ROOT, "dist", "tapehole_lists")
+    if sys.platform == "win32":
+        lexe += ".exe"
+
+    for n in ["0", "3", "7", "-4"]:
+        check_same(lexe, lists, n + "\n", "lists n=%s" % n, failures)
+
+    print("checking a list of constants")
+    # A list that is written down once: read it back, take its length,
+    # add to it, and walk over it.
+    path, exe, proc = build_program(LIST_CONSTANTS, "list_consts", [])
+    if proc.returncode != 0:
+        failures.append("a program with a list of constants could not be recorded")
+        print("    FAIL a list of constants could not be recorded")
+    else:
+        check_same(exe, path, "", "list of constants", failures)
+
+    print("checking a list made from what the human typed")
+    # The same executable, a different answer at the hole: the list and
+    # everything that comes out of it have to follow the answer.
+    path, exe, proc = build_program(LIST_TYPED, "list_typed", ["3"])
+    if proc.returncode != 0:
+        failures.append("a program with a list of typed values could not be recorded")
+        print("    FAIL a list of typed values could not be recorded")
+    else:
+        for n in ["0", "3", "7", "-4"]:
+            check_same(exe, path, n + "\n", "typed list n=%s" % n, failures)
+
+    print("checking an item written into a list and read back")
+    # x[i] = v, and then x[i] again: the value that was written has to
+    # be the one that is read.
+    path, exe, proc = build_program(LIST_ITEM, "list_item", ["3", "1"])
+    if proc.returncode != 0:
+        failures.append("a program that writes into a list could not be recorded")
+        print("    FAIL writing into a list could not be recorded")
+    else:
+        for case in [("3", "1"), ("5", "0"), ("7", "2")]:
+            stdin_text = "\n".join(case) + "\n"
+            check_same(exe, path, stdin_text,
+                       "item %s at %s" % (case[0], case[1]), failures)
 
     print("checking a program with a lot of constants")
     # A program with more than 255 different constants needs the

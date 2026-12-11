@@ -13,6 +13,7 @@
 // is then a jump table and a stack, with no text handling and no allocation
 // in the loop. That is what makes the replay quicker than the original.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::env;
 use std::fs;
@@ -105,7 +106,46 @@ enum Value {
     B(bool),
     S(Rc<str>),
     R(Box<RangeVal>),
+    L(List),
+    LI(Rc<RefCell<ListIter>>),
     N,
+}
+
+/// A list: the things a program keeps together.
+///
+/// The list lives behind a pointer and is changed in place, so two names
+/// for the same list see the same changes, the way Python does it.
+type List = Rc<RefCell<Vec<Value>>>;
+
+/// An iterator that walks over a list.
+///
+/// The position lives with the list, so a loop over a list that grows
+/// while it is walked sees the new things, the way Python does it.
+#[derive(Clone, Debug, PartialEq)]
+struct ListIter {
+    list: List,
+    pos: usize,
+}
+
+impl ListIter {
+    /// The next thing in the list, and the iterator moves on.
+    fn take_next(&mut self) -> Option<Value> {
+        let items = self.list.borrow();
+        if self.pos < items.len() {
+            let v = items[self.pos].clone();
+            self.pos += 1;
+            Some(v)
+        } else {
+            None
+        }
+    }
+}
+
+impl Value {
+    /// Whether this is a list, or something that walks over one.
+    fn is_list(&self) -> bool {
+        matches!(self, Value::L(_) | Value::LI(_))
+    }
 }
 
 /// A range: the numbers a for loop walks over.
@@ -222,6 +262,10 @@ impl Arith {
 
     /// The result of the operation on two values.
     fn apply(self, a: &Value, b: &Value) -> Value {
+        if a.is_list() || b.is_list() {
+            eprintln!("[engine] this operation does not work on a list");
+            stop(2);
+        }
         match (self, a, b) {
             (Arith::Add, Value::I(x), Value::I(y)) => Value::I(x + y),
             (Arith::Sub, Value::I(x), Value::I(y)) => Value::I(x - y),
@@ -270,6 +314,10 @@ impl Cmp {
 
     /// Whether the comparison holds.
     fn test(self, a: &Value, b: &Value) -> bool {
+        if a.is_list() || b.is_list() {
+            eprintln!("[engine] this comparison does not work on a list");
+            stop(2);
+        }
         match (a, b) {
             (Value::I(x), Value::I(y)) => self.test_int(*x, *y),
             (Value::S(x), Value::S(y)) => self.test_text(x.as_ref(), y.as_ref()),
@@ -366,6 +414,16 @@ enum Op {
     ToInt,
     ToFloat,
     Range(usize),
+    /// make a list of the n values on the stack
+    List(usize),
+    /// the thing at a place in a list
+    Subscr,
+    /// put a value into a list at a place
+    StoreSubscr,
+    /// how many things a list holds
+    Len,
+    /// add a value to the end of a list
+    Append,
     Iter,
     ForIter(usize),
     Jmp(usize),
@@ -444,8 +502,57 @@ fn fmt_value(v: &Value) -> String {
         }
         Value::S(s) => s.to_string(),
         Value::R(r) => format!("range({}, {}, {})", r.start, r.stop, r.step),
+        Value::L(l) => fmt_list(l),
+        Value::LI(_) => "<list_iterator>".to_string(),
         Value::N => "None".to_string(),
     }
+}
+
+/// A list the way Python prints it: the things in it, with a comma between.
+fn fmt_list(l: &List) -> String {
+    let items = l.borrow();
+    let parts: Vec<String> = items.iter().map(fmt_repr).collect();
+    format!("[{}]", parts.join(", "))
+}
+
+/// A value the way Python writes it inside a list.
+fn fmt_repr(v: &Value) -> String {
+    match v {
+        Value::S(s) => repr_text(s),
+        other => fmt_value(other),
+    }
+}
+
+/// A piece of text the way Python writes it inside a list.
+///
+/// Python puts the text in single quotes, unless the text holds a single
+/// quote and no double quote. Then it uses double quotes.
+fn repr_text(s: &str) -> String {
+    let quote = if s.contains('\'') && !s.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::new();
+    out.push(quote);
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\x{:02x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push(quote);
+    out
 }
 
 fn to_f(v: &Value) -> f64 {
@@ -461,8 +568,21 @@ fn to_f(v: &Value) -> f64 {
         }
         Value::S(_) => 0.0,
         Value::R(_) => 0.0,
+        Value::L(_) => 0.0,
+        Value::LI(_) => 0.0,
         Value::N => 0.0,
     }
+}
+
+/// Whether a value is zero, the way Python sees it.
+///
+/// A list is not a number, so it is not zero. The operation that gets
+/// there stops with a message that says what is really wrong.
+fn is_zero(v: &Value) -> bool {
+    if v.is_list() {
+        return false;
+    }
+    to_f(v) == 0.0
 }
 
 /// Division that rounds down, the way Python does it.
@@ -494,6 +614,89 @@ fn whole(v: &Value) -> i64 {
         Value::I(i) => *i,
         _ => {
             eprintln!("[engine] a range needs whole numbers");
+            stop(2);
+        }
+    }
+}
+
+/// The thing at a place in a list.
+fn item_of(list: &Value, idx: &Value) -> Value {
+    let things = match list {
+        Value::L(l) => l,
+        _ => {
+            eprintln!("[engine] only a list can be picked from");
+            stop(2);
+        }
+    };
+    let i = place(idx);
+    let items = things.borrow();
+    let at = spot(i, items.len());
+    if at < 0 || at as usize >= items.len() {
+        eprintln!("[engine] the list has no item at {}", i);
+        stop(2);
+    }
+    items[at as usize].clone()
+}
+
+/// Puts a value into a list at a place.
+fn put_item(list: &Value, idx: &Value, val: Value) {
+    let things = match list {
+        Value::L(l) => l,
+        _ => {
+            eprintln!("[engine] only a list can be written to");
+            stop(2);
+        }
+    };
+    let i = place(idx);
+    let mut items = things.borrow_mut();
+    let at = spot(i, items.len());
+    if at < 0 || at as usize >= items.len() {
+        eprintln!("[engine] the list has no item at {}", i);
+        stop(2);
+    }
+    items[at as usize] = val;
+}
+
+/// The place in a list, counting from the end when it is negative.
+///
+/// Python counts a place from the end of the list when it is negative,
+/// so the last thing in a list is at -1.
+fn spot(i: i64, len: usize) -> i64 {
+    if i < 0 {
+        i + len as i64
+    } else {
+        i
+    }
+}
+
+/// The place in a list is a whole number.
+fn place(idx: &Value) -> i64 {
+    match idx {
+        Value::I(i) => *i,
+        _ => {
+            eprintln!("[engine] the place in a list has to be a whole number");
+            stop(2);
+        }
+    }
+}
+
+/// How many things a list holds.
+fn length_of(list: &Value) -> i64 {
+    match list {
+        Value::L(l) => l.borrow().len() as i64,
+        _ => {
+            eprintln!("[engine] only a list has a length");
+            stop(2);
+        }
+    }
+}
+
+/// Puts a value at the end of a list.
+fn add_to(list: &Value, val: Value) {
+    match list {
+        Value::L(l) => l.borrow_mut().push(val),
+        _ => {
+            eprintln!("[engine] only a list can be added to");
             stop(2);
         }
     }
@@ -636,6 +839,11 @@ fn parse_tape(text: &str) -> Result<Vec<Op>, String> {
             "TOINT" => Op::ToInt,
             "TOFLOAT" => Op::ToFloat,
             "RANGE" => Op::Range(number(arg, "range")?),
+            "LIST" => Op::List(number(arg, "list length")?),
+            "SUBSCR" => Op::Subscr,
+            "STORESUBSCR" => Op::StoreSubscr,
+            "LEN" => Op::Len,
+            "APPEND" => Op::Append,
             "ITER" => Op::Iter,
             "FORITER" => Op::ForIter(jump(&at, arg)?),
             "JMP" => Op::Jmp(jump(&at, arg)?),
@@ -1142,7 +1350,7 @@ fn main() {
             Op::Arith(a) => {
                 let b = stack.pop().unwrap_or(Value::N);
                 let c = stack.pop().unwrap_or(Value::N);
-                if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && to_f(&b) == 0.0 {
+                if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && is_zero(&b) {
                     eprintln!("[engine] division by zero");
                     stop(2);
                 }
@@ -1276,6 +1484,35 @@ fn main() {
                 };
                 stack.push(Value::R(Box::new(r)));
             }
+            Op::List(n) => {
+                let mut things = Vec::with_capacity(*n);
+                for _ in 0..*n {
+                    things.push(stack.pop().unwrap_or(Value::N));
+                }
+                things.reverse();
+                stack.push(Value::L(Rc::new(RefCell::new(things))));
+            }
+            Op::Subscr => {
+                let idx = stack.pop().unwrap_or(Value::N);
+                let list = stack.pop().unwrap_or(Value::N);
+                stack.push(item_of(&list, &idx));
+            }
+            Op::StoreSubscr => {
+                let idx = stack.pop().unwrap_or(Value::N);
+                let list = stack.pop().unwrap_or(Value::N);
+                let val = stack.pop().unwrap_or(Value::N);
+                put_item(&list, &idx, val);
+            }
+            Op::Len => {
+                let list = stack.pop().unwrap_or(Value::N);
+                stack.push(Value::I(length_of(&list)));
+            }
+            Op::Append => {
+                let val = stack.pop().unwrap_or(Value::N);
+                let list = stack.pop().unwrap_or(Value::N);
+                add_to(&list, val);
+                stack.push(Value::N);
+            }
             Op::Iter => {
                 let v = stack.pop().unwrap_or(Value::N);
                 match v {
@@ -1284,8 +1521,12 @@ fn main() {
                         it.pos = it.start;
                         stack.push(Value::R(it));
                     }
+                    Value::L(l) => {
+                        let it = ListIter { list: l, pos: 0 };
+                        stack.push(Value::LI(Rc::new(RefCell::new(it))));
+                    }
                     _ => {
-                        eprintln!("[engine] only a range can be looped over");
+                        eprintln!("[engine] only a range or a list can be looped over");
                         stop(2);
                     }
                 }
@@ -1296,16 +1537,17 @@ fn main() {
                 // iterator itself is walked where it lies: copying it
                 // would mean a fresh piece of memory on every round.
                 let next = match stack.last_mut() {
-                    Some(Value::R(r)) => r.take_next(),
+                    Some(Value::R(r)) => r.take_next().map(Value::I),
+                    Some(Value::LI(it)) => it.borrow_mut().take_next(),
                     _ => {
-                        eprintln!("[engine] only a range can be looped over");
+                        eprintln!("[engine] only a range or a list can be looped over");
                         stop(2);
                     }
                 };
                 match next {
                     Some(x) => {
                         if let Some(s) = slots.get_mut(*slot) {
-                            *s = Value::I(x);
+                            *s = x;
                         }
                     }
                     None => {
@@ -1318,18 +1560,19 @@ fn main() {
             }
             Op::ForIter(target) => {
                 let next = match stack.last_mut() {
-                    Some(Value::R(r)) => r.take_next(),
+                    Some(Value::R(r)) => r.take_next().map(Value::I),
+                    Some(Value::LI(it)) => it.borrow_mut().take_next(),
                     _ => {
-                        eprintln!("[engine] only a range can be looped over");
+                        eprintln!("[engine] only a range or a list can be looped over");
                         stop(2);
                     }
                 };
                 match next {
                     Some(x) => {
-                        stack.push(Value::I(x));
+                        stack.push(x);
                     }
                     None => {
-                        // no numbers left: drop the iterator, leave None
+                        // nothing left: drop the iterator, leave None
                         stack.pop();
                         stack.push(Value::N);
                         pc = *target;
@@ -1350,8 +1593,7 @@ fn main() {
                         a.apply_int(*p, *q)
                     }
                     (Some(xv), Some(yv)) => {
-                        if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && to_f(yv) == 0.0
-                        {
+                        if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && is_zero(yv) {
                             eprintln!("[engine] division by zero");
                             stop(2);
                         }
@@ -1491,8 +1733,7 @@ fn main() {
                         a.apply_int(*p, *q)
                     }
                     (Some(xv), Some(yv)) => {
-                        if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && to_f(yv) == 0.0
-                        {
+                        if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && is_zero(yv) {
                             eprintln!("[engine] division by zero");
                             stop(2);
                         }
@@ -1551,8 +1792,7 @@ fn main() {
                         a.apply_int(*p, *q)
                     }
                     (Some(xv), Some(yv)) => {
-                        if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && to_f(yv) == 0.0
-                        {
+                        if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && is_zero(yv) {
                             eprintln!("[engine] division by zero");
                             stop(2);
                         }
@@ -2024,5 +2264,95 @@ mod tests {
             pos: 3,
         };
         assert_eq!(past.next_value(), None);
+    }
+
+    #[test]
+    fn the_list_instructions_are_parsed() {
+        let tape = "SLOTS 1\nLIST 3\nSUBSCR\nSTORESUBSCR\nLEN\nAPPEND\nRET\n";
+        let prog = parse_tape(tape).unwrap();
+        assert!(matches!(prog[1], Op::List(3)));
+        assert!(matches!(prog[2], Op::Subscr));
+        assert!(matches!(prog[3], Op::StoreSubscr));
+        assert!(matches!(prog[4], Op::Len));
+        assert!(matches!(prog[5], Op::Append));
+    }
+
+    #[test]
+    fn a_list_prints_the_way_python_prints_it() {
+        let l: List = Rc::new(RefCell::new(vec![Value::I(1), Value::I(2), Value::I(3)]));
+        assert_eq!(fmt_value(&Value::L(l)), "[1, 2, 3]");
+    }
+
+    #[test]
+    fn a_list_of_text_prints_the_text_the_way_python_writes_it() {
+        let l: List = Rc::new(RefCell::new(vec![
+            Value::S("a".into()),
+            Value::S("b".into()),
+        ]));
+        assert_eq!(fmt_value(&Value::L(l)), "['a', 'b']");
+    }
+
+    #[test]
+    fn a_list_is_changed_in_place() {
+        let l: List = Rc::new(RefCell::new(vec![Value::I(1)]));
+        let same = l.clone();
+        add_to(&Value::L(l), Value::I(2));
+        assert_eq!(same.borrow().len(), 2);
+        assert_eq!(same.borrow()[1], Value::I(2));
+    }
+
+    #[test]
+    fn an_item_is_taken_from_a_list() {
+        let l: List = Rc::new(RefCell::new(vec![Value::I(7), Value::I(8)]));
+        assert_eq!(item_of(&Value::L(l.clone()), &Value::I(0)), Value::I(7));
+        assert_eq!(item_of(&Value::L(l.clone()), &Value::I(1)), Value::I(8));
+        // a place counts from the end when it is negative
+        assert_eq!(item_of(&Value::L(l), &Value::I(-1)), Value::I(8));
+    }
+
+    #[test]
+    fn an_item_is_written_into_a_list() {
+        let l: List = Rc::new(RefCell::new(vec![Value::I(1), Value::I(2)]));
+        put_item(&Value::L(l.clone()), &Value::I(0), Value::I(9));
+        assert_eq!(l.borrow()[0], Value::I(9));
+        assert_eq!(l.borrow()[1], Value::I(2));
+    }
+
+    #[test]
+    fn the_length_of_a_list_is_counted() {
+        let l: List = Rc::new(RefCell::new(vec![Value::I(1), Value::I(2)]));
+        assert_eq!(length_of(&Value::L(l)), 2);
+    }
+
+    #[test]
+    fn an_iterator_walks_over_a_list() {
+        let l: List = Rc::new(RefCell::new(vec![Value::I(1), Value::I(2)]));
+        let mut it = ListIter {
+            list: l.clone(),
+            pos: 0,
+        };
+        assert_eq!(it.take_next(), Some(Value::I(1)));
+        assert_eq!(it.take_next(), Some(Value::I(2)));
+        assert_eq!(it.take_next(), None);
+    }
+
+    #[test]
+    fn an_iterator_sees_a_list_that_grows() {
+        let l: List = Rc::new(RefCell::new(vec![Value::I(1)]));
+        let mut it = ListIter {
+            list: l.clone(),
+            pos: 0,
+        };
+        assert_eq!(it.take_next(), Some(Value::I(1)));
+        l.borrow_mut().push(Value::I(2));
+        assert_eq!(it.take_next(), Some(Value::I(2)));
+    }
+
+    #[test]
+    fn a_place_in_a_list_counts_from_the_end_when_it_is_negative() {
+        assert_eq!(spot(-1, 4), 3);
+        assert_eq!(spot(-4, 4), 0);
+        assert_eq!(spot(-5, 4), -1);
+        assert_eq!(spot(2, 4), 2);
     }
 }
