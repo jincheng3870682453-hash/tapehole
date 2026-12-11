@@ -67,20 +67,23 @@ total = 30.0
 ```
    target.py                     tape.txt                    tapehole.exe
    ┌──────────────┐              ┌──────────────┐             ┌──────────────┐
-   │  input("n") │──录制──▶     │ INPUT        │──内嵌──▶    │ Rust 引擎    │
-   │              │              │ TOINT        │             │  + 类型      │
-   │  n = int(..) │              │ STORED 0     │             │    检查      │
-   │              │              │ LOADD 0      │             │              │
-   └──────────────┘              └──────────────┘             └──────────────┘
-                                    洞                        拦截器
+   │  input("n") │──录制──▶     │ INPUT int    │──内嵌──▶    │ Rust 引擎    │
+   │              │              │ STORED 0     │             │      │       │
+   │  n = int(..) │              │ LOADD 0      │             │  ┌───▼────┐  │
+   │              │              │              │             │  │  挡板   │  │
+   └──────────────┘              └──────────────┘             │  │  验类型 │  │
+                                    洞                        │  └───┬────┘  │
+                                                                 │      ▼       │
+                                                                 │  带类型的值 │
+                                                                 └──────────────┘
 ```
 
 1. **录制**（`tapehole/recorder.py`）—— 用 `sys.monitoring` 盯着程序跑。
-   来自人类的值存进编号格子，不烤成常量。
+   来自人类的值存进编号格子，不烤成常量。每个洞记下原程序想要的类型。
 2. **内嵌**（`engine/build.rs`）—— 用 `include_str!` 把录制结果编译进二进制，
    所以 EXE 自己就能站住。
 3. **回放**（`engine/src/main.rs`）—— Rust 引擎执行录制内容。每遇到 `INPUT` 读一行，
-   每遇到 `TOINT` / `TOFLOAT` 先验类型，再放行。
+   交给挡板验类型，然后压入一个**带类型的值**。类型不对，挡板直接拦下，退出码 2。
 
 ### 录制下来的东西
 
@@ -126,22 +129,51 @@ inputs 文件里放的是**录制那一次**用的样例值：
 
 它们只是录制时的样板，**不限制**做出来的 EXE 能接受什么。
 
-## 拦截器
+## 洞前面的挡板
 
-人敲进来的东西，在原生代码里先验类型，通过了才让程序继续：
+每个输入洞都有类型。录制器记下原程序打算转成什么类型，引擎在原生代码里先验类型，
+通过了才让程序继续：
+
+```
+$ ./dist/tapehole --show-types
+hole 0: str
+hole 1: int
+hole 2: float
+```
 
 ```
 $ ./dist/tapehole
 name = zoe
 n = 6
 rate = abc
-[interceptor] not a valid decimal number: "abc"
+[interceptor] not a valid decimal number: "abc" (this hole wants a float)
 [interceptor] blocked here, the program did not continue
 $ echo $?
 2
 ```
 
 Python 在这儿会甩一长串 traceback。EXE 只打两行，然后干干净净地停掉，退出码 `2`。
+
+### 改类型不用重新录
+
+洞的类型不一定要烤死。一个小文本文件就能改它——所以同一个 EXE 递给别人，
+可以现场告诉它"这次要收什么"：
+
+```
+# types.txt
+1 float
+```
+
+```
+$ ./dist/tapehole --types types.txt
+name = zoe
+n = 2.5
+rate = 1.5
+hello zoe
+total = 7.5
+```
+
+不用重录，不用重新编译。同一个二进制，换一个洞的类型。
 
 ## 实测数据
 

@@ -81,6 +81,15 @@ class Tape:
         else:
             self.push_const(loc.get(self.vnames[i]))
 
+    def last_was_input(self):
+        """True when the instruction just before was the input hole itself."""
+        return bool(self.ops) and self.ops[-1].split(" ")[0] == "INPUT"
+
+    def upgrade_last_input(self, kind):
+        """Rewrite the hole to declare the type the program converts to."""
+        if self.ops:
+            self.ops[-1] = "INPUT " + kind
+
     def on_instr(self, code, offset):
         ins = self.ins.get(offset)
         if ins is None:
@@ -137,15 +146,26 @@ class Tape:
                     self.flag.pop()
                 self.flag.append(False)      # print() returns None
             elif mode == "input":
+                # The hole. What type it wants is decided by the conversion
+                # the program applies to the result, which we see on the next
+                # call. Until then it is text.
                 self.emit("INPUT")
                 self.flag.pop()              # the prompt
                 self.flag.append(True)       # what the human typed
             elif mode == "int":
-                self.emit("TOINT")
+                # int() applied to the value that was just typed: the hole
+                # itself wants an integer.
+                if self.last_was_input():
+                    self.upgrade_last_input("int")
+                else:
+                    self.emit("TOINT")
                 self.flag.pop()
                 self.flag.append(True)
             elif mode == "float":
-                self.emit("TOFLOAT")
+                if self.last_was_input():
+                    self.upgrade_last_input("float")
+                else:
+                    self.emit("TOFLOAT")
                 self.flag.pop()
                 self.flag.append(True)
             else:

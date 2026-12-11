@@ -1,0 +1,12 @@
+# Change what the input holes accept, without recording the program again.
+#
+# One line per hole: the hole number and the type it should take.
+# Types: int, float, str, bool.
+#
+# The demo has three holes:
+#   0 -> the name  (str)
+#   1 -> n         (int)
+#   2 -> rate      (float)
+
+# Let hole 1 take a decimal number instead of an integer:
+1 float

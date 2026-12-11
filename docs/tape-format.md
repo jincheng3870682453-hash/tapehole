@@ -29,7 +29,7 @@ recorded function, slot 1 the second, and so on.
 | `CMP <op>` | pop two, push the result of the comparison |
 | `P` | pop one value and discard it |
 | `PRINT <n>` | pop `n` values and print them, space separated |
-| `INPUT` | print the prompt on top of the stack, read a line, push it |
+| `INPUT [type]` | print the prompt on top of the stack, read a line, check it against `type`, push the typed value |
 | `TOINT` | pop a string, parse it as an integer, push the result |
 | `TOFLOAT` | pop a string, parse it as a float, push the result |
 | `RET` | stop |
@@ -40,12 +40,37 @@ Operators for `CMP`: `<`, `>`, `<=`, `>=`, `==`, `!=`.
 ## Where the holes are
 
 `INPUT` is the hole. It sits exactly where the original program asked a human
-for something.
+for something. The optional type after it says what the hole accepts:
 
-`TOINT` and `TOFLOAT` are the interceptor. They sit right after an
-`INPUT`, at the point where the original program converted the text to a
-number. The engine performs the conversion in native code and stops the program
-with exit code 2 when the text does not fit the type.
+| Type | Accepts |
+|---|---|
+| `int` | an integer: `42`, `-3`, `+7` |
+| `float` | a decimal number: `1.5`, `2.25`, `10` |
+| `str` | any text |
+| `bool` | `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` |
+
+The recorder writes the type it saw in the original program: a hole followed by
+`int(...)` is recorded as `INPUT int`, one followed by `float(...)` as
+`INPUT float`, and a bare `input(...)` as `INPUT`.
+
+The gate in front of the hole checks the type and stops the program with exit
+code 2 when the text does not fit:
+
+    [interceptor] not a valid integer: "oops" (this hole wants an int)
+    [interceptor] blocked here, the program did not continue
+
+## Changing a hole type without recording again
+
+The type table is a small text file, one `hole type` pair per line:
+
+    # make hole 1 a float instead of an int
+    1 float
+
+Point the executable at it and the same recording accepts a different type:
+
+    tapehole --types types.txt
+
+`tapehole --show-types` lists what the holes currently want.
 
 ## How a dynamic value survives
 

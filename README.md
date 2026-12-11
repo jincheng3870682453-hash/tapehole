@@ -69,22 +69,27 @@ Give it different input, get a different answer — same executable:
 ```
    target.py                     tape.txt                    tapehole.exe
    ┌──────────────┐              ┌──────────────┐             ┌──────────────┐
-   │  input("n") │──record──▶   │ INPUT        │──embed──▶   │ Rust engine  │
-   │              │              │ TOINT        │             │  + type      │
-   │  n = int(..) │              │ STORED 0     │             │    check      │
-   │              │              │ LOADD 0      │             │              │
-   └──────────────┘              └──────────────┘             └──────────────┘
-                                    the hole                   the interceptor
+   │  input("n") │──record──▶   │ INPUT int    │──embed──▶   │ Rust engine  │
+   │              │              │ STORED 0     │             │      │       │
+   │  n = int(..) │              │ LOADD 0      │             │  ┌───▼────┐  │
+   │              │              │              │             │  │  gate   │  │
+   └──────────────┘              └──────────────┘             │  │  type   │  │
+                                    the hole                   │  │  check  │  │
+                                                                 │  └───┬────┘  │
+                                                                 │      ▼       │
+                                                                 │  typed value │
+                                                                 └──────────────┘
 ```
 
 1. **Record** (`tapehole/recorder.py`) — uses `sys.monitoring` to observe the
    program. Values that came from a human are stored in numbered slots, not
-   baked in as constants.
+   baked in as constants. Each hole records the type the program wanted.
 2. **Embed** (`engine/build.rs`) — the tape is compiled into the binary with
    `include_str!`, so the executable stands alone.
 3. **Replay** (`engine/src/main.rs`) — the Rust engine executes the tape. At
-   every `INPUT` it reads a line, and at every `TOINT` / `TOFLOAT` it
-   validates the type before continuing.
+   every `INPUT` it reads a line, runs it through the gate, and pushes a typed
+   value. The gate refuses anything that does not fit the hole's type and stops
+   the program with exit code 2.
 
 ### The tape
 
@@ -131,16 +136,25 @@ The inputs file holds the sample values used **during the recording run**:
 They are only a template for the recording. They do not limit what the finished
 executable accepts.
 
-## The interceptor
+## The gate in front of the hole
 
-Typed input is validated in native code, before the program continues:
+Every input hole has a type. The recorder writes down what type the original
+program was going to convert to, and the engine checks it in native code before
+the program continues:
+
+```
+$ ./dist/tapehole --show-types
+hole 0: str
+hole 1: int
+hole 2: float
+```
 
 ```
 $ ./dist/tapehole
 name = zoe
 n = 6
 rate = abc
-[interceptor] not a valid decimal number: "abc"
+[interceptor] not a valid decimal number: "abc" (this hole wants a float)
 [interceptor] blocked here, the program did not continue
 $ echo $?
 2
@@ -148,6 +162,27 @@ $ echo $?
 
 Python would print a traceback here. The executable prints two lines and stops
 cleanly, with exit code `2`.
+
+### Changing a type without recording again
+
+The type at a hole does not have to be baked in. A small text file overrides
+it, so one executable can be handed around and told what to accept:
+
+```
+# types.txt
+1 float
+```
+
+```
+$ ./dist/tapehole --types types.txt
+name = zoe
+n = 2.5
+rate = 1.5
+hello zoe
+total = 7.5
+```
+
+No re-recording, no rebuild. The same binary, a different type at one hole.
 
 ## What is measured
 

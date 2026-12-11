@@ -1,4 +1,15 @@
-// Native engine with a Rust interceptor sitting on the input hole.
+// tapehole engine: replays a recorded program and gates the input holes.
+//
+// A recording is a plain-text list of the instructions a program actually ran.
+// Where the program asked a human for something, the tape holds an INPUT
+// instruction. In front of that hole sits a small gate: it looks at what was
+// typed, decides what the type is, and refuses anything that does not fit.
+// The program only ever sees a typed value, never raw text.
+//
+// The tape is compiled into this executable, so it runs on its own: no
+// interpreter, no side-car files.
+
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::io::{self, Write};
@@ -10,6 +21,38 @@ enum Value {
     B(bool),
     S(String),
     N,
+}
+
+/// The type a hole expects. The tape records what the original program was
+/// going to convert to. A type table can override it at run time, so the same
+/// executable can take a different type without being recorded again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HoleType {
+    Int,
+    Float,
+    Str,
+    Bool,
+}
+
+impl HoleType {
+    fn parse(s: &str) -> Option<HoleType> {
+        match s {
+            "int" => Some(HoleType::Int),
+            "float" => Some(HoleType::Float),
+            "str" => Some(HoleType::Str),
+            "bool" => Some(HoleType::Bool),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            HoleType::Int => "int",
+            HoleType::Float => "float",
+            HoleType::Str => "str",
+            HoleType::Bool => "bool",
+        }
+    }
 }
 
 fn fmt_value(v: &Value) -> String {
@@ -95,22 +138,6 @@ fn compare(op: &str, a: &Value, b: &Value) -> bool {
     }
 }
 
-/// The type check the interceptor performs at the input hole.
-fn parse_int(raw: &str) -> Result<Value, String> {
-    match raw.trim().parse::<i64>() {
-        Ok(v) => Ok(Value::I(v)),
-        Err(_) => Err(format!("not a valid integer: {:?}", raw)),
-    }
-}
-
-/// The type check the interceptor performs at the input hole.
-fn parse_float(raw: &str) -> Result<Value, String> {
-    match raw.trim().parse::<f64>() {
-        Ok(v) => Ok(Value::F(v)),
-        Err(_) => Err(format!("not a valid decimal number: {:?}", raw)),
-    }
-}
-
 /// Strips a UTF-8 BOM a Windows shell may prepend, plus surrounding blanks.
 fn clean_input_line(line: &str) -> String {
     line.trim_start_matches('\u{feff}').trim().to_string()
@@ -127,8 +154,88 @@ fn line_ending() -> &'static str {
     }
 }
 
+/// The gate in front of the input hole.
+///
+/// This is the small piece of interpreter that sits between the human and the
+/// program. It decides what was typed and refuses anything that is not the
+/// type the program needs, so the program never has to deal with bad text.
+fn convert_input(raw: &str, wanted: HoleType) -> Result<Value, String> {
+    let text = raw.trim();
+    match wanted {
+        HoleType::Int => match text.parse::<i64>() {
+            Ok(v) => Ok(Value::I(v)),
+            Err(_) => Err(format!(
+                "not a valid integer: {:?} (this hole wants an int)",
+                raw
+            )),
+        },
+        HoleType::Float => match text.parse::<f64>() {
+            Ok(v) => Ok(Value::F(v)),
+            Err(_) => Err(format!(
+                "not a valid decimal number: {:?} (this hole wants a float)",
+                raw
+            )),
+        },
+        HoleType::Bool => match text.to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" | "y" | "on" => Ok(Value::B(true)),
+            "false" | "0" | "no" | "n" | "off" => Ok(Value::B(false)),
+            _ => Err(format!(
+                "not a valid boolean: {:?} (this hole wants true or false)",
+                raw
+            )),
+        },
+        HoleType::Str => Ok(Value::S(text.to_string())),
+    }
+}
+
+/// Reads a type table: one "hole type" pair per line, "#" starts a comment.
+///
+/// This is what lets the type at a hole be changed without recording again:
+/// ship one executable, point it at a different table, and the holes accept
+/// different types.
+fn load_type_table(path: &str) -> Result<HashMap<usize, HoleType>, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("cannot read {}: {:?}", path, e))?;
+    let mut map: HashMap<usize, HoleType> = HashMap::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let idx = parts
+            .next()
+            .and_then(|s| s.parse::<usize>().ok())
+            .ok_or_else(|| format!("{}:{}: expected a hole number", path, n + 1))?;
+        let kind = parts
+            .next()
+            .ok_or_else(|| format!("{}:{}: expected a type name", path, n + 1))?;
+        let t = HoleType::parse(kind)
+            .ok_or_else(|| format!("{}:{}: unknown type {:?}", path, n + 1, kind))?;
+        map.insert(idx, t);
+    }
+    Ok(map)
+}
+
+/// Reads the hole types out of a tape, in order.
+fn holes_of(text: &str) -> Vec<HoleType> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut it = line.splitn(2, ' ');
+        if it.next().unwrap_or("") != "INPUT" {
+            continue;
+        }
+        let arg = it.next().unwrap_or("").trim();
+        out.push(if arg.is_empty() {
+            HoleType::Str
+        } else {
+            HoleType::parse(arg).unwrap_or(HoleType::Str)
+        });
+    }
+    out
+}
+
 fn main() {
-    // The tape is compiled INTO the executable, so the EXE runs on its own.
+    // The tape is compiled INTO the executable, so it runs on its own.
     // Passing a path as argument 1 still lets you run a different recording.
     let embedded: &str = include_str!(concat!(env!("OUT_DIR"), "/tape.txt"));
 
@@ -140,12 +247,60 @@ fn main() {
         println!("into this executable; a tape path may be given to run another one.");
         println!();
         println!("Usage:");
-        println!("  tapehole            run the embedded recording");
-        println!("  tapehole <tape>     run the recording in <tape>");
-        println!("  tapehole --help     show this message");
+        println!("  tapehole                  run the embedded recording");
+        println!("  tapehole <tape>           run the recording in <tape>");
+        println!("  tapehole --types <file>   change the type at the input holes");
+        println!("  tapehole --show-types     list the types of the input holes");
+        println!("  tapehole --help           show this message");
+        println!();
+        println!("The type table holds one 'hole type' pair per line, for example:");
+        println!("  0 int");
+        println!("  1 float");
+        println!("  # a comment");
+        println!("Types: int, float, str, bool.");
         return;
     }
-    let text = match args.get(1) {
+
+    // An optional type table changes what the input holes accept, so the same
+    // executable can take a different type without being recorded again.
+    let mut type_override: Option<HashMap<usize, HoleType>> = None;
+    let mut show_types = false;
+    let mut positional: Vec<String> = Vec::new();
+    // args[0] is the path of this executable itself; skip it.
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--types" => {
+                let path = match args.get(i + 1) {
+                    Some(p) => p,
+                    None => {
+                        eprintln!("[engine] --types needs a file");
+                        std::process::exit(1);
+                    }
+                };
+                match load_type_table(path) {
+                    Ok(m) => type_override = Some(m),
+                    Err(msg) => {
+                        eprintln!("[engine] {}", msg);
+                        std::process::exit(1);
+                    }
+                }
+                i += 2;
+            }
+            "--show-types" => {
+                show_types = true;
+                i += 1;
+            }
+            other => {
+                positional.push(other.to_string());
+                i += 1;
+            }
+        }
+    }
+
+    // A positional argument is a tape path. It must not be confused with
+    // the option flags, which are handled above.
+    let text = match positional.first() {
         Some(path) => match fs::read_to_string(path) {
             Ok(t) => t,
             Err(e) => {
@@ -161,8 +316,16 @@ fn main() {
         std::process::exit(1);
     }
 
+    if show_types {
+        for (n, t) in holes_of(&text).iter().enumerate() {
+            println!("hole {}: {}", n, t.name());
+        }
+        return;
+    }
+
     let mut slots: Vec<Value> = Vec::new();
     let mut stack: Vec<Value> = Vec::new();
+    let mut hole_index: usize = 0;
 
     for line in text.lines() {
         if line.trim().is_empty() {
@@ -232,7 +395,8 @@ fn main() {
                 stack.push(Value::N);
             }
             "INPUT" => {
-                // ---- the Rust interceptor sits right here ----
+                // ---- the hole, and the gate in front of it ----
+                // The prompt sits on the stack as a string.
                 let prompt = match stack.pop() {
                     Some(Value::S(s)) => s,
                     Some(other) => fmt_value(&other),
@@ -240,16 +404,46 @@ fn main() {
                 };
                 print!("{}", prompt);
                 let _ = io::stdout().flush();
+
                 let mut line = String::new();
                 if io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
                     eprintln!("[interceptor] no input received, aborting");
                     std::process::exit(2);
                 }
-                // strip a possible UTF-8 BOM that a Windows shell may prepend
-                stack.push(Value::S(clean_input_line(&line)));
+                let clean = clean_input_line(&line);
+
+                // Which type does this hole want? The tape declares it; a
+                // type table can override it so the same executable takes a
+                // different type without being recorded again.
+                let declared = if arg.is_empty() {
+                    HoleType::Str
+                } else {
+                    match HoleType::parse(&arg) {
+                        Some(t) => t,
+                        None => {
+                            eprintln!("[interceptor] unknown hole type {:?}", arg);
+                            std::process::exit(2);
+                        }
+                    }
+                };
+                let wanted = type_override
+                    .as_ref()
+                    .and_then(|t| t.get(&hole_index).copied())
+                    .unwrap_or(declared);
+                hole_index += 1;
+
+                // The gate: turn the text into a value of the wanted type.
+                match convert_input(&clean, wanted) {
+                    Ok(v) => stack.push(v),
+                    Err(msg) => {
+                        eprintln!("[interceptor] {}", msg);
+                        eprintln!("[interceptor] blocked here, the program did not continue");
+                        std::process::exit(2);
+                    }
+                }
             }
             "TOINT" => {
-                // ---- type check happens here, in native code ----
+                // a conversion the original program did on an already typed value
                 let raw = match stack.pop() {
                     Some(Value::S(s)) => s,
                     Some(other) => fmt_value(&other),
@@ -265,7 +459,6 @@ fn main() {
                 }
             }
             "TOFLOAT" => {
-                // ---- type check happens here, in native code ----
                 let raw = match stack.pop() {
                     Some(Value::S(s)) => s,
                     Some(other) => fmt_value(&other),
@@ -285,6 +478,24 @@ fn main() {
         }
     }
     let _ = io::stdout().flush();
+}
+
+/// The type check the interceptor performs when the program converts a value
+/// that was typed earlier.
+fn parse_int(raw: &str) -> Result<Value, String> {
+    match raw.trim().parse::<i64>() {
+        Ok(v) => Ok(Value::I(v)),
+        Err(_) => Err(format!("not a valid integer: {:?}", raw)),
+    }
+}
+
+/// The type check the interceptor performs when the program converts a value
+/// that was typed earlier.
+fn parse_float(raw: &str) -> Result<Value, String> {
+    match raw.trim().parse::<f64>() {
+        Ok(v) => Ok(Value::F(v)),
+        Err(_) => Err(format!("not a valid decimal number: {:?}", raw)),
+    }
 }
 
 #[cfg(test)]
@@ -315,32 +526,55 @@ mod tests {
     }
 
     #[test]
-    fn the_interceptor_accepts_valid_integers() {
-        assert_eq!(parse_int("42"), Ok(Value::I(42)));
-        assert_eq!(parse_int("  7  "), Ok(Value::I(7)));
-        assert_eq!(parse_int("-3"), Ok(Value::I(-3)));
+    fn the_gate_accepts_valid_integers() {
+        assert_eq!(convert_input("42", HoleType::Int), Ok(Value::I(42)));
+        assert_eq!(convert_input("  7  ", HoleType::Int), Ok(Value::I(7)));
+        assert_eq!(convert_input("-3", HoleType::Int), Ok(Value::I(-3)));
     }
 
     #[test]
-    fn the_interceptor_rejects_everything_else() {
-        assert!(parse_int("abc").is_err());
-        assert!(parse_int("3.5").is_err());
-        assert!(parse_int("").is_err());
-        assert!(parse_int("1 2").is_err());
+    fn the_gate_rejects_a_bad_integer() {
+        assert!(convert_input("abc", HoleType::Int).is_err());
+        assert!(convert_input("3.5", HoleType::Int).is_err());
+        assert!(convert_input("", HoleType::Int).is_err());
+        assert!(convert_input("1 2", HoleType::Int).is_err());
     }
 
     #[test]
-    fn the_interceptor_accepts_valid_decimals() {
-        assert_eq!(parse_float("1.5"), Ok(Value::F(1.5)));
-        assert_eq!(parse_float("  2.25 "), Ok(Value::F(2.25)));
-        assert_eq!(parse_float("10"), Ok(Value::F(10.0)));
+    fn the_gate_accepts_valid_decimals() {
+        assert_eq!(convert_input("1.5", HoleType::Float), Ok(Value::F(1.5)));
+        assert_eq!(
+            convert_input("  2.25 ", HoleType::Float),
+            Ok(Value::F(2.25))
+        );
+        assert_eq!(convert_input("10", HoleType::Float), Ok(Value::F(10.0)));
     }
 
     #[test]
-    fn the_interceptor_rejects_bad_decimals() {
-        assert!(parse_float("abc").is_err());
-        assert!(parse_float("2.5.7").is_err());
-        assert!(parse_float("").is_err());
+    fn the_gate_rejects_a_bad_decimal() {
+        assert!(convert_input("abc", HoleType::Float).is_err());
+        assert!(convert_input("2.5.7", HoleType::Float).is_err());
+        assert!(convert_input("", HoleType::Float).is_err());
+    }
+
+    #[test]
+    fn the_gate_understands_booleans() {
+        assert_eq!(convert_input("true", HoleType::Bool), Ok(Value::B(true)));
+        assert_eq!(convert_input("YES", HoleType::Bool), Ok(Value::B(true)));
+        assert_eq!(convert_input("0", HoleType::Bool), Ok(Value::B(false)));
+        assert!(convert_input("maybe", HoleType::Bool).is_err());
+    }
+
+    #[test]
+    fn the_gate_keeps_text_as_text() {
+        assert_eq!(
+            convert_input("bob", HoleType::Str),
+            Ok(Value::S("bob".into()))
+        );
+        assert_eq!(
+            convert_input(" 3.5 ", HoleType::Str),
+            Ok(Value::S("3.5".into()))
+        );
     }
 
     #[test]
@@ -357,6 +591,15 @@ mod tests {
     }
 
     #[test]
+    fn values_format_the_way_python_prints_them() {
+        assert_eq!(fmt_value(&Value::I(40)), "40");
+        assert_eq!(fmt_value(&Value::F(9.0)), "9.0");
+        assert_eq!(fmt_value(&Value::F(2.25)), "2.25");
+        assert_eq!(fmt_value(&Value::B(true)), "True");
+        assert_eq!(fmt_value(&Value::N), "None");
+    }
+
+    #[test]
     fn the_line_ending_follows_the_platform() {
         if cfg!(windows) {
             assert_eq!(line_ending(), "\r\n");
@@ -366,11 +609,31 @@ mod tests {
     }
 
     #[test]
-    fn values_format_the_way_python_prints_them() {
-        assert_eq!(fmt_value(&Value::I(40)), "40");
-        assert_eq!(fmt_value(&Value::F(9.0)), "9.0");
-        assert_eq!(fmt_value(&Value::F(2.25)), "2.25");
-        assert_eq!(fmt_value(&Value::B(true)), "True");
-        assert_eq!(fmt_value(&Value::N), "None");
+    fn the_holes_of_a_tape_are_read_in_order() {
+        let tape =
+            "SLOTS 3\nC s 6e203d20\nINPUT int\nSTORED 0\nC s 6e203d20\nINPUT str\nSTORED 1\n";
+        assert_eq!(holes_of(tape), vec![HoleType::Int, HoleType::Str]);
+    }
+
+    #[test]
+    fn a_type_table_overrides_the_declared_type() {
+        let dir = std::env::temp_dir().join("tapehole_type_table_test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("types.txt");
+        std::fs::write(&file, "# comment\n0 float\n1 str\n").unwrap();
+        let map = load_type_table(file.to_str().unwrap()).unwrap();
+        assert_eq!(map.get(&0), Some(&HoleType::Float));
+        assert_eq!(map.get(&1), Some(&HoleType::Str));
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn a_bad_type_table_is_rejected() {
+        let dir = std::env::temp_dir().join("tapehole_type_table_bad_test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("types.txt");
+        std::fs::write(&file, "0 banana\n").unwrap();
+        assert!(load_type_table(file.to_str().unwrap()).is_err());
+        let _ = std::fs::remove_file(&file);
     }
 }

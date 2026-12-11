@@ -5,7 +5,8 @@ The point of this test is the promise tapehole makes:
   * one executable, no interpreter runtime needed
   * the same executable accepts different input
   * the output matches the original program byte for byte
-  * bad input is stopped by the interceptor
+  * bad input is stopped by the gate in front of the input hole
+  * the type at a hole can be changed without recording again
 """
 import os
 import subprocess
@@ -30,10 +31,11 @@ def sh(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, **kw)
 
 
-def run_exe(exe, stdin_text, cwd):
+def run_exe(exe, stdin_text, cwd, extra_args=()):
     """Run the executable with exact bytes on stdin (no shell, no BOM)."""
     data = stdin_text.encode("utf-8")
-    proc = subprocess.run([exe], input=data, capture_output=True, cwd=cwd)
+    proc = subprocess.run([exe] + list(extra_args), input=data,
+                          capture_output=True, cwd=cwd)
     return proc.returncode, proc.stdout, proc.stderr
 
 
@@ -92,10 +94,35 @@ def main():
             failures.append("case %s: expected exit 2, got %d" % (label, ec))
             print("    FAIL %s (exit %d)" % (label, ec))
         elif b"interceptor" not in err:
-            failures.append("case %s: the interceptor did not report the block" % label)
-            print("    FAIL %s (no interceptor message)" % label)
+            failures.append("case %s: the gate did not report the block" % label)
+            print("    FAIL %s (no gate message)" % label)
         else:
             print("    ok   %s blocked (exit 2)" % label)
+
+    print("checking the hole types are listed")
+    ec, eo, _ = run_exe(exe, "", ROOT, extra_args=["--show-types"])
+    listing = eo.decode("utf-8", "replace")
+    if ec != 0 or "hole 1: int" not in listing:
+        failures.append("--show-types did not report the holes: %r" % listing)
+        print("    FAIL --show-types -> %r" % listing)
+    else:
+        print("    ok   holes listed")
+
+    print("checking that a hole type can be changed without recording again")
+    table = os.path.join(ROOT, "dist", "types_test.txt")
+    with open(table, "w", encoding="utf-8") as f:
+        f.write("# make hole 1 a float instead of an int\n1 float\n")
+    # the same executable, a different type at hole 1, no re-recording
+    ec, eo, err = run_exe(exe, "bob\n2.5\n1.5\n", ROOT, extra_args=["--types", table])
+    if ec != 0:
+        failures.append("the type override did not run: exit=%d err=%r" % (ec, err))
+        print("    FAIL type override exit=%d" % ec)
+    elif b"7.5" not in eo:
+        failures.append("the type override produced %r, expected 7.5" % eo)
+        print("    FAIL type override -> %r" % eo)
+    else:
+        print("    ok   hole 1 accepted a decimal after the override")
+    os.remove(table)
 
     print("checking that the executable carries no interpreter runtime")
     with open(exe, "rb") as f:
