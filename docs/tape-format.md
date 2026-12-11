@@ -181,6 +181,7 @@ nothing.
 | `SETJ <dst> <k> <line>` | slot `dst` = the whole number `k`, then jump to `line` |
 | `STOREDJ <slot> <line>` | pop a value into `slot`, then jump to `line` |
 | `OP1CCMP <op> <cmp> <a> <k> <m>` | push (slot `a` <op> the whole number `k`) <cmp> the whole number `m` |
+| `CALL <line> <base> <n>` | call the function that starts at `line`, putting the `n` arguments into its slots from `base` on |
 
 A jump that names two places replaces a comparison and the two jumps that
 followed it. The engine reads the slot once and goes straight to the right
@@ -190,6 +191,23 @@ An instruction that ends a loop can carry the jump back with it. The `J`
 instructions do the same work and then go straight to the next round, so a
 loop that ends with an assignment does not need a jump of its own. That is
 one instruction less on every round of the loop.
+
+## Functions
+
+A function of the recorded program gets its own stretch of slots and its own
+blocks. A call says which function it is going to:
+
+```
+CALL 15 1 1     <- call the function at line 15, one argument, into slot 1
+```
+
+The arguments come off the stack and go into the slots of the function, first
+one into slot `base`, second into `base + 1`, and so on. The engine keeps
+the list of places to come back to, so a function that calls itself works: the
+list grows on the way in and shrinks on the way out.
+
+The result comes back on the stack. A function that returns nothing leaves
+nothing there.
 
 ## The for loop
 

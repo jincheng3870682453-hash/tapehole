@@ -1,16 +1,16 @@
+# tapehole · 会留洞的磁带
+
 <div align="center">
 
-# tapehole
-
-Turn a Python program into a standalone executable. The input prompts stay open, and what gets typed is type-checked before the program carries on.
+<img src="assets/logo.svg" width="96" alt="tapehole" />
 
 [English](README.md) · [中文](README.zh-CN.md)
 
 [![CI](https://github.com/jincheng3870682453-hash/tapehole/actions/workflows/ci.yml/badge.svg)](https://github.com/jincheng3870682453-hash/tapehole/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/engine-Rust-000000.svg)](engine/)
-[![Python](https://img.shields.io/badge/recorder-Python-3776AB.svg)](tapehole/recorder.py)
-[![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)](https://github.com/jincheng3870682453-hash/tapehole/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/License-MIT-4D6BFE)](LICENSE)
+[![Engine](https://img.shields.io/badge/engine-Rust-4D6BFE)](engine/)
+[![Recorder](https://img.shields.io/badge/recorder-Python-4D6BFE)](tapehole/recorder.py)
+[![Platforms](https://img.shields.io/badge/Windows%20%7C%20Linux%20%7C%20macOS-4D6BFE)](https://github.com/jincheng3870682453-hash/tapehole/actions/workflows/ci.yml)
 
 </div>
 
@@ -55,7 +55,7 @@ $ echo $?
 
 ## The loops follow the answer
 
-The first version froze the control flow at recording time. A loop was written out once per iteration, so a program recorded with `n=3` kept adding three numbers no matter what you typed afterwards.
+The first version froze the control flow at recording time. A loop was written out once per iteration, so a program recorded with ```n=3``` kept adding three numbers no matter what you typed afterwards.
 
 The tape keeps the jumps now. A loop is written down once, and the recording says where to jump, so the number of rounds and the branch taken are worked out while the program runs.
 
@@ -71,11 +71,36 @@ print("out =", total)
 
 | input | output |
 |---|---|
-| `3` | `out = 3` |
-| `7` | `out = 21` |
-| `25` | `out = 300` |
+| ```3``` | ```out = 3``` |
+| ```7``` | ```out = 21``` |
+| ```25``` | ```out = 300``` |
 
 Same executable, same recording. The tape does not get bigger when the loop runs longer.
+
+## Functions come along
+
+A program that calls a function of its own is recorded too. The function goes into the tape with its own stretch of slots, and the call says which function it is going to.
+
+```python
+def fact(n):
+    if n <= 1:
+        return 1
+    return n * fact(n - 1)
+
+
+def run():
+    n = int(input("n = "))
+    print("fact", fact(n))
+    return 0
+```
+
+```
+$ ./dist/tapehole
+n = 10
+fact 3628800
+```
+
+A function that calls itself works, because the engine keeps the list of places to come back to, and it grows and shrinks with the calls.
 
 ## Try it
 
@@ -91,19 +116,19 @@ python -m tapehole run examples/demo.py        # record it and run it here
 ```
 
 The sample values for the recording run go next to the program, in
-`demo.inputs.json` for `demo.py`:
+```demo.inputs.json``` for ```demo.py```:
 
 ```json
 ["bob", "3", "1.5"]
 ```
 
 They do not limit what the finished executable accepts. Put them somewhere
-else and pass `--inputs` if you prefer.
+else and pass ```--inputs``` if you prefer.
 
 ## What gets thrown away
 
 The recorder reads the bytecode and writes down only the instructions that do
-something. `analyze` shows the difference:
+something. ```analyze``` shows the difference:
 
 ```
 $ python -m tapehole analyze examples/demo.py
@@ -121,7 +146,7 @@ demo.py  (run)
   129 bytes and instructions were thrown away on the way
 ```
 
-Instructions that do nothing at all, such as `RESUME`, are there for the
+Instructions that do nothing at all, such as ```RESUME```, are there for the
 interpreter and never reach the tape. The inline cache that sits between the
 instructions is dropped with them.
 
@@ -137,27 +162,26 @@ SLOTS 3
 C s 6e203d20           <- "n = "
 INPUT int              <- the hole: an integer
 STORED 0
-...
-LOADD 0                <- the answer, read back from slot 0
-C i 10
-CMP >
-JMPF 42                <- the "small" branch, when the answer says so
-...
-LOADD 1                <- the body of the loop, written down once
-LOADD 2
-OP +
-STORED 1
-...
-JMP 13                 <- and back to the top of the body
+SET 1 0
+SET 2 0
+JMPF2 < 2 0 10         <- is k < n?
+SLOTOP + 1 1 2         <- total = total + k
+INCRJMP < 2 0 1 8 10   <- k = k + 1; again if k < n
+C s 6f7574203d         <- "out ="
+LOADD 1
+PRINTD 2
+RET
 ```
 
-Two things make that work. `LOADD` instead of a constant, so the tape says "slot 0" rather than the number 4 and the same binary takes 7 tomorrow. And the jumps, so the loop body is written down once.
+Two things make that work. ```LOADD``` instead of a constant, so the tape says "slot 0" rather than the number 4 and the same binary takes 7 tomorrow. And the jumps, so the loop body is written down once.
+
+The recorder also joins up what belongs together. ```SLOTOP``` is ```total = total + k``` in one instruction instead of four, and ```INCRJMP``` counts up and decides whether to go round again in one more. A loop that ends with an assignment carries the jump back with it, so it does not need a jump of its own.
 
 Three files do the work:
 
-- `tapehole/recorder.py` runs the program, watches it with `sys.monitoring`, and writes down its own jump structure. Values that came from a human go into numbered slots.
-- `engine/build.rs` compiles the recording into the binary with `include_str!`, so nothing has to sit next to it.
-- `engine/src/main.rs` is the engine. It walks the recording with a program counter. At every `INPUT` it reads a line, checks the type, and stops with exit code 2 when the type does not fit.
+- ```tapehole/recorder.py``` runs the program, watches it with ```sys.monitoring```, and writes down its own jump structure. Values that came from a human go into numbered slots.
+- ```engine/build.rs``` compiles the recording into the binary with ```include_str!```, so nothing has to sit next to it.
+- ```engine/src/main.rs``` is the engine. It walks the recording with a program counter. At every ```INPUT``` it reads a line, checks the type, and stops with exit code 2 when the type does not fit.
 
 ## Changing a type later
 
@@ -177,7 +201,7 @@ hello zoe
 total = 7.5
 ```
 
-No re-recording, no rebuild. `./dist/tapehole --show-types` lists what the holes currently want.
+No re-recording, no rebuild. ```./dist/tapehole --show-types``` lists what the holes currently want.
 
 ## How quick it is
 
@@ -191,7 +215,11 @@ interpreter to warm up.
 | a tight loop, 20 million rounds | 0.737 s | 0.176 s | 4.2x quicker |
 | a for loop, 20 million rounds | 0.515 s | 0.149 s | 3.5x quicker |
 
-`python scripts/bench.py` runs this on your own machine.
+```python scripts/bench.py``` runs this on your own machine.
+
+The loop above is two instructions a round: one does the addition, the other
+counts up and decides whether to go round again. Neither of them touches the
+stack.
 
 ## Where it stands
 
@@ -200,30 +228,29 @@ Numbers from this repository's own CI:
 | | |
 |---|---|
 | Executable size | about 255 KB |
-| `python`, `PYTHONHOME`, `libpython`, `site-packages` in the binary | 0 |
+| ```python```, ```PYTHONHOME```, ```libpython```, ```site-packages``` in the binary | 0 |
 | Output against the original program | byte-identical, line endings and UTF-8 included |
 | Runs from an unrelated working directory | yes |
-| Runs with `PATH` reduced to `C:\Windows\System32` | yes |
-| Bad input | blocked, exit code `2` |
+| Runs with ```PATH``` reduced to ```C:\Windows\System32``` | yes |
+| Bad input | blocked, exit code ```2``` |
 | Loop count and branch follow the answer | yes |
+| A function of the program's own | recorded, recursion included |
 | Speed against the original program | 3x to 6x quicker |
 | Tape size when the loop runs longer | unchanged |
 
-Line endings follow the platform the way Python's own `print` does, CRLF on Windows and LF on Linux and macOS. That is what keeps the output identical everywhere rather than on one operating system.
+Line endings follow the platform the way Python's own ```print``` does, CRLF on Windows and LF on Linux and macOS. That is what keeps the output identical everywhere rather than on one operating system.
 
 ## What does not work yet
 
-Function calls other than `print`, `input`, `int()`, `float()` and `range()`. Lists, dictionaries, classes, exceptions. `for` over anything but a range. The recorder stops with an error on those instead of quietly producing something wrong.
+Lists, dictionaries, classes and exception handling. ```for``` over anything but a range. Calling a function that lives in another file. The recorder stops with an error on those instead of quietly producing something wrong.
 
-A branch whose condition cannot change, `if 3 > 5` for instance, is written down as the one way it can go. The condition is fixed, so the answer never changes either.
+A branch whose condition cannot change, ```if 3 > 5``` for instance, is written down as the one way it can go. The condition is fixed, so the answer never changes either.
 
-When a branch needs code the recorder cannot translate, and the sample run never went down that road, the tape marks it `UNREC`. Reaching the mark stops the program with a message.
-
-One function at a time, named with `--func`.
+When a branch needs code the recorder cannot translate, and the sample run never went down that road, the tape marks it ```UNREC```. Reaching the mark stops the program with a message.
 
 ## Related work
 
-The pieces are all old. Partial evaluation (Ershov 1971) is the theory underneath: specialise the part you know, leave a residual program for the rest. PyPy's tracing JIT does something similar and bakes the control flow in. `torch.jit.trace` freezes control flow for the same reason this used to.
+The pieces are all old. Partial evaluation (Ershov 1971) is the theory underneath: specialise the part you know, leave a residual program for the rest. PyPy's tracing JIT does something similar and bakes the control flow in. ```torch.jit.trace``` freezes control flow for the same reason this used to.
 
 The combination is what I could not find anywhere else: no source code, no Python runtime, input points left open, and a type check at the boundary. If you know a tool that does this, please open an issue.
 

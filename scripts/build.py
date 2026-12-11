@@ -82,7 +82,7 @@ def main():
 
     size = os.path.getsize(out)
     print("3/3 done")
-    print("    %s  (%d bytes)" % (out, size))
+    print("    %s  (%d KB)" % (short_path(out), round(size / 1024)))
 
 
 if __name__ == "__main__":

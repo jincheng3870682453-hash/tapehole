@@ -1,16 +1,16 @@
+# tapehole · 会留洞的磁带
+
 <div align="center">
 
-# tapehole
-
-把一个 Python 程序变成能单独跑的 exe。输入的地方照旧留口子，敲进去的东西先验类型，再往下走。
+<img src="assets/logo.svg" width="96" alt="tapehole" />
 
 [English](README.md) · [中文](README.zh-CN.md)
 
 [![CI](https://github.com/jincheng3870682453-hash/tapehole/actions/workflows/ci.yml/badge.svg)](https://github.com/jincheng3870682453-hash/tapehole/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/引擎-Rust-000000.svg)](engine/)
-[![Python](https://img.shields.io/badge/录制器-Python-3776AB.svg)](tapehole/recorder.py)
-[![Platforms](https://img.shields.io/badge/平台-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)](https://github.com/jincheng3870682453-hash/tapehole/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/License-MIT-4D6BFE)](LICENSE)
+[![Engine](https://img.shields.io/badge/引擎-Rust-4D6BFE)](engine/)
+[![Recorder](https://img.shields.io/badge/录制器-Python-4D6BFE)](tapehole/recorder.py)
+[![Platforms](https://img.shields.io/badge/平台-Windows%20%7C%20Linux%20%7C%20macOS-4D6BFE)](https://github.com/jincheng3870682453-hash/tapehole/actions/workflows/ci.yml)
 
 </div>
 
@@ -55,7 +55,7 @@ $ echo $?
 
 ## 循环跟着答案走
 
-第一版会把控制流冻在录制那一刻：循环被摊开成一遍一遍，所以用 `n=3` 录的程序，你后来喂 `5`，它还是只加三个数。
+第一版会把控制流冻在录制那一刻：循环被摊开成一遍一遍，所以用 ```n=3``` 录的程序，你后来喂 ```5```，它还是只加三个数。
 
 现在 tape 里留着跳转。循环体只写一遍，录制结果写清楚往哪跳，所以跑几遍、走哪条分支，是程序跑起来才算的。
 
@@ -71,11 +71,36 @@ print("out =", total)
 
 | 输入 | 输出 |
 |---|---|
-| `3` | `out = 3` |
-| `7` | `out = 21` |
-| `25` | `out = 300` |
+| ```3``` | ```out = 3``` |
+| ```7``` | ```out = 21``` |
+| ```25``` | ```out = 300``` |
 
 同一个 exe，同一次录制。循环跑得更久，tape 也不会变大。
+
+## 函数也带得走
+
+程序调自己写的函数，也能录。函数在 tape 里占自己的一段格子，调用那条指令写清楚要去哪个函数。
+
+```python
+def fact(n):
+    if n <= 1:
+        return 1
+    return n * fact(n - 1)
+
+
+def run():
+    n = int(input("n = "))
+    print("fact", fact(n))
+    return 0
+```
+
+```
+$ ./dist/tapehole
+n = 10
+fact 3628800
+```
+
+自己调自己也行。引擎记着该回到哪儿去，调用一层就压一层，返回一层就弹一层。
 
 ## 试一下
 
@@ -90,17 +115,17 @@ python -m tapehole run examples/demo.py        # 录一遍，就地跑起来
 ./dist/tapehole                                # Windows: dist\tapehole.exe
 ```
 
-录制那一次用的样例值放在程序旁边，`demo.py` 就配 `demo.inputs.json`：
+录制那一次用的样例值放在程序旁边，```demo.py``` 就配 ```demo.inputs.json```：
 
 ```json
 ["bob", "3", "1.5"]
 ```
 
-它不限制做出来的 exe 能接受什么。样例值放别处的话，传 `--inputs`。
+它不限制做出来的 exe 能接受什么。样例值放别处的话，传 ```--inputs```。
 
 ## 扔掉了什么
 
-录制器读字节码，只把真干活的指令写下来。`analyze` 能看出差多少：
+录制器读字节码，只把真干活的指令写下来。```analyze``` 能看出差多少：
 
 ```
 $ python -m tapehole analyze examples/demo.py
@@ -118,7 +143,7 @@ demo.py  (run)
   129 bytes and instructions were thrown away on the way
 ```
 
-`RESUME` 这种毛都不干的指令是给解释器用的，进不了 tape；夹在指令中间的
+```RESUME``` 这种毛都不干的指令是给解释器用的，进不了 tape；夹在指令中间的
 inline cache 也一起扔了。
 
 没走过的分支会留在 tape 里——换个答案可能就走到那儿了。
@@ -132,27 +157,26 @@ SLOTS 3
 C s 6e203d20           <- "n = "
 INPUT int              <- 洞：要整数
 STORED 0
-...
-LOADD 0                <- 把答案从 0 号格子取回来
-C i 10
-CMP >
-JMPF 42                <- 答案不满足就走 "small" 那条
-...
-LOADD 1                <- 循环体，只写了一遍
-LOADD 2
-OP +
-STORED 1
-...
-JMP 13                 <- 再跳回循环体开头
+SET 1 0
+SET 2 0
+JMPF2 < 2 0 10         <- k < n 吗？
+SLOTOP + 1 1 2         <- total = total + k
+INCRJMP < 2 0 1 8 10   <- k = k + 1；k 还小就再来一轮
+C s 6f7574203d         <- "out ="
+LOADD 1
+PRINTD 2
+RET
 ```
 
-两件事在起作用。一是 `LOADD` 代替常量，tape 里写的是"0 号格子"而不是数字 4，所以同一个 exe 明天也能吃 7。二是跳转，循环体只写一遍。
+两件事在起作用。一是 ```LOADD``` 代替常量，tape 里写的是"0 号格子"而不是数字 4，所以同一个 exe 明天也能吃 7。二是跳转，循环体只写一遍。
+
+录制器还会把该合的合起来。```SLOTOP``` 是 ```total = total + k```，四条指令合成一条；```INCRJMP``` 把"加一"和"判断还要不要再来一轮"合成一条。循环体最后是赋值的时候，跳回去那一下由它自己带，循环体不用再单写一条跳转。
 
 干活的是三个文件：
 
-- `tapehole/recorder.py` 让程序跑一遍，用 `sys.monitoring` 盯着，把它的跳转结构写下来。来自人的值放进编号格子。
-- `engine/build.rs` 用 `include_str!` 把录制结果编进二进制，所以旁边不用再放文件。
-- `engine/src/main.rs` 是引擎，用程序计数器走录制内容。每遇到 `INPUT` 读一行、验类型，不合就退出码 2 停掉。
+- ```tapehole/recorder.py``` 让程序跑一遍，用 ```sys.monitoring``` 盯着，把它的跳转结构写下来。来自人的值放进编号格子。
+- ```engine/build.rs``` 用 ```include_str!``` 把录制结果编进二进制，所以旁边不用再放文件。
+- ```engine/src/main.rs``` 是引擎，用程序计数器走录制内容。每遇到 ```INPUT``` 读一行、验类型，不合就退出码 2 停掉。
 
 ## 类型以后再改
 
@@ -172,7 +196,7 @@ hello zoe
 total = 7.5
 ```
 
-不用重录，不用重新编译。`./dist/tapehole --show-types` 能看现在每个洞收什么。
+不用重录，不用重新编译。```./dist/tapehole --show-types``` 能看现在每个洞收什么。
 
 ## 有多快
 
@@ -184,7 +208,9 @@ total = 7.5
 | 紧循环，2000 万轮 | 0.737 秒 | 0.176 秒 | 快 4.2 倍 |
 | for 循环，2000 万轮 | 0.515 秒 | 0.149 秒 | 快 3.5 倍 |
 
-`python scripts/bench.py` 可以在你机器上跑一遍。
+```python scripts/bench.py``` 可以在你机器上跑一遍。
+
+上面那个循环，一轮就两条指令：一条做加法，一条加一并决定要不要再来一轮。两条都不碰栈。
 
 ## 现在到什么程度
 
@@ -193,30 +219,29 @@ total = 7.5
 | | |
 |---|---|
 | EXE 大小 | 约 255 KB |
-| 二进制里 `python`、`PYTHONHOME`、`libpython`、`site-packages` | 0 |
+| 二进制里 ```python```、```PYTHONHOME```、```libpython```、```site-packages``` | 0 |
 | 输出和原程序比 | 字节级一致，含换行符和 UTF-8 中文 |
 | 在别的工作目录运行 | 可以 |
-| PATH 只留 `C:\Windows\System32` | 可以 |
-| 非法输入 | 拦下，退出码 `2` |
+| PATH 只留 ```C:\Windows\System32``` | 可以 |
+| 非法输入 | 拦下，退出码 ```2``` |
 | 循环次数和分支跟着答案走 | 是 |
+| 程序自己写的函数 | 录得进去，递归也行 |
 | 比原程序快多少 | 3 倍到 6 倍 |
 | 循环跑更多次时 tape 的大小 | 不变 |
 
-换行符跟平台走，跟 Python 自己的 `print` 一个规矩：Windows 用 CRLF，Linux 和 macOS 用 LF。所以在任何平台上输出都对得上，不只是在某一个系统上。
+换行符跟平台走，跟 Python 自己的 ```print``` 一个规矩：Windows 用 CRLF，Linux 和 macOS 用 LF。所以在任何平台上输出都对得上，不只是在某一个系统上。
 
 ## 还不行的地方
 
-除 `print`、`input`、`int()`、`float()`、`range()` 以外的函数调用，列表、字典、类、异常处理，还有对 range 以外的东西做 `for`。这些录制器会报错停下，而不是默默算错。
+列表、字典、类、异常处理，还有对 range 以外的东西做 ```for```，以及调用另一个文件里的函数。这些录制器会报错停下，而不是默默算错。
 
-条件不可能变的分支，比如 `if 3 > 5`，tape 里只写它唯一可能走的那条。条件是死的，答案也不会变。
+条件不可能变的分支，比如 ```if 3 > 5```，tape 里只写它唯一可能走的那条。条件是死的，答案也不会变。
 
-某个分支要用录制器翻译不了的代码，而样例那一次从没走过，tape 会给它标一个 `UNREC`。真走到那儿，程序带着一句说明停下。
-
-一次只录一个函数，用 `--func` 指定。
+某个分支要用录制器翻译不了的代码，而样例那一次从没走过，tape 会给它标一个 ```UNREC```。真走到那儿，程序带着一句说明停下。
 
 ## 相关的旧东西
 
-零件都是旧的。底下的理论是偏求值（Ershov 1971）：把已知的部分算掉，剩下的留成残差程序。PyPy 的 tracing JIT 干的是类似的事，它把控制流烤死了。`torch.jit.trace` 冻控制流的原因和这个项目以前一样。
+零件都是旧的。底下的理论是偏求值（Ershov 1971）：把已知的部分算掉，剩下的留成残差程序。PyPy 的 tracing JIT 干的是类似的事，它把控制流烤死了。```torch.jit.trace``` 冻控制流的原因和这个项目以前一样。
 
 组合是我没找到现成的东西：不要源码、不要 Python 运行时、输入处留着口子、边界上做类型检查。你要是知道已经有人做了，麻烦开个 issue。
 
