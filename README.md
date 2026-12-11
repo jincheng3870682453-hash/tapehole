@@ -167,7 +167,7 @@ Numbers from this repository's own CI:
 
 | | |
 |---|---|
-| Executable size | about 210 KB |
+| Executable size | about 220 KB |
 | `python`, `PYTHONHOME`, `libpython`, `site-packages` in the binary | 0 |
 | Output against the original program | byte-identical, line endings and UTF-8 included |
 | Runs from an unrelated working directory | yes |
