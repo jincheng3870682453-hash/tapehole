@@ -107,42 +107,49 @@ runtime inside the binary. It is what CI runs on every push.
 Open `tape.txt` after a recording. It is plain text on purpose.
 
 ```
-SLOTS 5
-C s 6e616d65203d20     <- "name = "
-INPUT                  <- the hole; no type means text
-STORED 0               <- what the human typed goes into slot 0
+SLOTS 3
 C s 6e203d20           <- "n = "
-INPUT int              <- this hole wants an integer
+INPUT int              <- the hole; this one wants an integer
+STORED 0
+...
+LOADD 0                <- the answer, read back from the slot
+C i 10
+CMP >
+JMPF 42                <- one branch, when the answer says so
+...
+LOADD 1                <- the body of the loop, written down once
+LOADD 2
+OP +
 STORED 1
 ...
-LOADD 2                <- read it back from the slot
-OP *
+JMP 13                 <- and back to the top of the body
 ```
 
-`LOADD` is the whole trick. The tape says "slot 1", not the number 4, so the
-same recording still works when the human types something else.
+Two things make it work. `LOADD` is one: the tape says "slot 1", not the
+number 4, so the same recording still works when the human types something
+else. The jumps are the other: the body of a loop is written down **once**,
+and the tape says where to jump. So how many times the loop runs, and which
+branch an `if` takes, follow the answer.
 
 ---
 
-## 7. The one thing that does not work yet
+## 7. What does not work yet
 
-Control flow is frozen at recording time. A loop appears as its body repeated
-once per iteration, so if the value a human types decides how many times a
-loop runs, a different input gives a wrong answer.
+**`for` loops, function calls, lists.** The recorder can translate arithmetic,
+comparisons, `%`, `print`, `input`, `int()`, `float()`, local variables,
+`while` loops and `if`/`else`. Anything else stops the recorder with a
+clear error instead of quietly producing something wrong.
 
-```python
-n = int(input("n = "))
-k = 0
-while k < n:      # recorded with n=3, the loop is unrolled three times
-    k = k + 1
+**A branch that was never taken.** If a branch needs code the recorder cannot
+translate, and the sample run never went down that road, the tape marks it:
+
+```
+UNREC FOR_ITER at offset 124
 ```
 
-Recorded with `n=3`, the executable still loops three times when you feed it
-`5`.
-
-This is the first thing to fix. It needs the tape to keep its jumps instead of
-unrolling them, and it would also make the tape much smaller for loops that
-run many times.
+Running into that mark stops the program with a clear message. The fix is to
+make the sample run cover that branch — or to teach the recorder the missing
+piece.
 
 ---
 
@@ -150,10 +157,10 @@ run many times.
 
 In order of value:
 
-**1. Keep the jumps in the tape.** The recorder sees the backward jump that
-closes a loop. Instead of writing the body out again and again, write the body
-once and record where to jump back to. The engine gets a jump instruction.
-This fixes the limitation above and shrinks the tape at the same time.
+**1. Widen what can be recorded.** The jumps are in the tape, so the next
+thing is more of the language: `for` loops over a range, function calls,
+lists, and `bool()`. Each one unlocks a new class of programs that can be
+shipped this way, and each one also removes a possible `UNREC` mark.
 
 **2. Let the gate learn from the program.** Right now the hole type comes
 from the source code at recording time. Once the engine knows how a value is
@@ -166,12 +173,6 @@ to the field — is what makes this usable by someone who does not read code.
 That is the shape of the product: a tool that was written once and is filled
 in many times.
 
-**4. Widen what can be recorded.** Right now: arithmetic, comparisons,
-`%`, `print`, `input`, `int()`, `float()`, local variables, `while`
-loops, `if`/`else`. Missing and worth adding: `for` loops over a range,
-function calls, lists, and `bool()`. Each one unlocks a new class of
-programs that can be shipped this way.
-
-**5. Make it one command.** `tapehole build app.py -o app.exe` should do
+**4. Make it one command.** `tapehole build app.py -o app.exe` should do
 the record and the compile without anyone needing to know that Rust is
 involved.

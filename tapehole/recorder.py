@@ -1,27 +1,49 @@
-"""Recorder v4: records any target program and leaves its input holes open.
+"""Recorder v5: records a program and keeps its jump structure.
 
-Design (the "Rust interceptor" idea):
-  * the value a human types is NOT baked into the tape
-  * the tape keeps an INPUT opcode exactly where the program asked the human
-  * a variable that depends on that input is kept in a numbered slot
-    (LOADD / STORED) instead of being frozen into a constant
-  * the native engine (Rust) intercepts at the hole, checks the type,
-    converts the value and only then lets the program continue
+The tape used to be a flat list of instructions. A loop appeared as its body
+repeated once per iteration, an "if" appeared as the branch that was actually
+taken. Whatever was true at the moment of recording stayed true forever, so a
+program whose loop count or branch came from a human answer was frozen.
+
+This version keeps the shape of the program. The tape is built from the
+program's own jump structure, so a loop is written down once and the number of
+times it runs is decided when the program runs:
+
+    JMP <line>    jump to that line, always
+    JMPF <line>   jump to that line when the value on top is false
+    JMPT <line>   jump to that line when the value on top is true
+    UNREC <text>  a branch that was never recorded; running it is an error
+
+What the run still decides is which values depend on what a human typed.
+Those values live in slots; everything else is written down as the constant
+it is.
 
 Usage:
     python recorder.py --target prog.py --func run --inputs inputs.json \
                        --out tape.txt
-
-inputs.json holds the sample values used for the recording run, e.g.
-    ["bob", "3", "1.5"]
-The sample values are fed to input() from a queue, so recording never
-depends on how the shell encodes stdin.
 """
 import argparse
 import builtins
+import contextlib
 import dis
+import io
 import json
+import re
 import sys
+
+UNKNOWN = object()
+
+
+class RecorderError(Exception):
+    pass
+
+
+class UnsupportedOp(RecorderError):
+    def __init__(self, opname, offset):
+        RecorderError.__init__(
+            self, "cannot translate %s at offset %d" % (opname, offset))
+        self.opname = opname
+        self.offset = offset
 
 
 # ---------------------------------------------------------------- input feed
@@ -44,144 +66,544 @@ class InputFeed:
         return v
 
 
-# ------------------------------------------------------------------ tracing
-class Tape:
-    def __init__(self, code):
+# -------------------------------------------------------------------- values
+class Slot:
+    """One value on the stack, as far as the recorder can tell.
+
+    value  the constant it holds, or UNKNOWN when the recorder cannot say
+    dyn    True when the value depends on what a human typed
+    src    the line of the INPUT op that produced it, if any
+    """
+
+    __slots__ = ("value", "dyn", "src")
+
+    def __init__(self, value=UNKNOWN, dyn=False, src=None):
+        self.value = value
+        self.dyn = dyn
+        self.src = src
+
+    @property
+    def known(self):
+        return self.value is not UNKNOWN
+
+
+COND_JUMPS = ("POP_JUMP_IF_FALSE", "POP_JUMP_IF_TRUE")
+UNCOND_JUMPS = ("JUMP_FORWARD", "JUMP_BACKWARD", "JUMP_ABSOLUTE",
+                "JUMP_BACKWARD_NO_INTERRUPT")
+NO_STACK = ("RESUME", "NOP", "PRECALL", "COPY_FREE_VARS", "CACHE",
+            "MAKE_CELL")
+LOAD_FAST_OPS = ("LOAD_FAST", "LOAD_FAST_CHECK")
+
+
+def is_cond(op):
+    return op in COND_JUMPS
+
+
+def is_uncond(op):
+    return op in UNCOND_JUMPS
+
+
+def is_branch(op):
+    return op in COND_JUMPS or op in UNCOND_JUMPS
+
+
+def is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def binary_op(op, a, b):
+    """The result of an arithmetic operation on two known constants."""
+    if op == "+":
+        if is_num(a) and is_num(b):
+            return a + b
+        if isinstance(a, str) and isinstance(b, str):
+            return a + b
+        return UNKNOWN
+    if not (is_num(a) and is_num(b)):
+        return UNKNOWN
+    if op == "-":
+        return a - b
+    if op == "*":
+        return a * b
+    if op == "/":
+        return UNKNOWN if b == 0 else a / b
+    if op == "//":
+        return UNKNOWN if b == 0 else a // b
+    if op == "%":
+        return UNKNOWN if b == 0 else a % b
+    return UNKNOWN
+
+
+def compare_op(op, a, b):
+    """The result of a comparison on two known constants."""
+    if not (is_num(a) and is_num(b)) and not (isinstance(a, str)
+                                              and isinstance(b, str)):
+        return UNKNOWN
+    try:
+        if op == "<":
+            return a < b
+        if op == ">":
+            return a > b
+        if op == "<=":
+            return a <= b
+        if op == ">=":
+            return a >= b
+        if op == "==":
+            return a == b
+        if op == "!=":
+            return a != b
+    except TypeError:
+        return UNKNOWN
+    return UNKNOWN
+
+
+# -------------------------------------------------------------------- blocks
+class Block:
+    """A straight run of instructions with no jump in the middle."""
+
+    def __init__(self, bid, instrs):
+        self.id = bid
+        self.instrs = instrs
+        self.start = instrs[0].offset
+        self.end = instrs[-1].offset
+        self.kind = "fall"        # fall | cond | jump | ret
+        self.target = None        # where a jump goes
+        self.fall = None          # where a fall-through goes
+        self.entry = []           # the stack when the block starts
+        self.lines = []           # the tape lines of the block
+        self.cond_dyn = False     # the branch depends on the human
+        self.cond_taken = False   # the branch is taken, when it is fixed
+
+
+class Program:
+    """The recorded function, seen as a graph of blocks."""
+
+    def __init__(self, code, globals_):
         self.code = code
+        self.globals = globals_
+        self.ins = list(dis.get_instructions(code, show_caches=False))
+        self.at = {}
+        for i in self.ins:
+            self.at[i.offset] = i
         self.vnames = list(code.co_varnames)
-        self.ins = {i.offset: i for i in dis.get_instructions(code)}
-        self.ops = []
-        self.dyn = set()
-        self.flag = []
-        self.modes = []
+        self.nvars = len(self.vnames)
+        self.index_of = {}
+        for n, i in enumerate(self.ins):
+            self.index_of[i.offset] = n
+        self.blocks = []
+        self.executed = set()
+        self.unsupported = set()
+        self.dyn_var = [False] * self.nvars
+        self.slot = [False] * self.nvars
+        self.const_val = [UNKNOWN] * self.nvars
+        self._split()
+        self._analyse()
 
-    def emit(self, op, *args):
-        if args:
-            self.ops.append(op + " " + " ".join(str(a) for a in args))
-        else:
-            self.ops.append(op)
+    # ---------------------------------------------------------------- blocks
+    def _split(self):
+        leaders = set()
+        for n, i in enumerate(self.ins):
+            if is_branch(i.opname):
+                tgt = self.at.get(i.argval)
+                if tgt is None:
+                    raise RecorderError(
+                        "cannot follow the jump at offset %d" % i.offset)
+                leaders.add(tgt.offset)
+                if n + 1 < len(self.ins):
+                    leaders.add(self.ins[n + 1].offset)
+        cur = []
+        for i in self.ins:
+            if i.offset in leaders and cur:
+                self._add_block(cur)
+                cur = []
+            cur.append(i)
+            if is_branch(i.opname) or i.opname in ("RETURN_VALUE",
+                                                   "RETURN_CONST",
+                                                   "RAISE_VARARGS"):
+                self._add_block(cur)
+                cur = []
+        if cur:
+            self._add_block(cur)
 
-    def push_const(self, v):
-        if isinstance(v, bool):
-            self.emit("C b", 1 if v else 0)
-        elif isinstance(v, int):
-            self.emit("C i", v)
-        elif isinstance(v, float):
-            self.emit("C f", repr(v))
-        elif isinstance(v, str):
-            self.emit("C s", v.encode("utf-8").hex())
-        else:
-            self.emit("C n")
-        self.flag.append(False)
-
-    def push_slot(self, i, loc):
-        if i in self.dyn:
-            self.emit("LOADD", i)
-            self.flag.append(True)
-        else:
-            self.push_const(loc.get(self.vnames[i]))
-
-    def last_was_input(self):
-        """True when the instruction just before was the input hole itself."""
-        return bool(self.ops) and self.ops[-1].split(" ")[0] == "INPUT"
-
-    def upgrade_last_input(self, kind):
-        """Rewrite the hole to declare the type the program converts to."""
-        if self.ops:
-            self.ops[-1] = "INPUT " + kind
-
-    def on_instr(self, code, offset):
-        ins = self.ins.get(offset)
-        if ins is None:
-            return
-        frame = sys._getframe(1)
-        loc = frame.f_locals
-        op = ins.opname
-
-        if op == "LOAD_CONST":
-            self.push_const(ins.argval)
-        elif op == "LOAD_FAST":
-            self.push_slot(ins.arg, loc)
-        elif op == "LOAD_FAST_LOAD_FAST":
-            for nm in ins.argval:
-                self.push_slot(self.vnames.index(nm), loc)
-        elif op == "STORE_FAST":
-            i = ins.arg
-            flag = self.flag.pop()
-            # Always write the slot, even for a constant value: if this
-            # variable turns dynamic later, LOADD must not read a stale value.
-            self.emit("STORED", i)
-            if flag:
-                self.dyn.add(i)
-        elif op == "BINARY_OP":
-            b = self.flag.pop()
-            a = self.flag.pop()
-            self.emit("OP", ins.argrepr)
-            self.flag.append(a or b)
-        elif op == "COMPARE_OP":
-            b = self.flag.pop()
-            a = self.flag.pop()
-            self.emit("CMP", ins.argval)
-            self.flag.append(a or b)
-        elif op in ("POP_JUMP_IF_FALSE", "POP_JUMP_IF_TRUE"):
-            # the jump eats the comparison result; keep both books in step
-            self.emit("P")
-            self.flag.pop()
-        elif op == "LOAD_GLOBAL":
-            name = ins.argval
-            if name in ("print", "input", "int", "float"):
-                self.modes.append(name)
+        starts = {}
+        for b in self.blocks:
+            starts[b.start] = b
+        for b in self.blocks:
+            last = b.instrs[-1]
+            op = last.opname
+            if op in ("RETURN_VALUE", "RETURN_CONST", "RAISE_VARARGS"):
+                b.kind = "ret"
+            elif is_cond(op):
+                b.kind = "cond"
+                b.target = starts[self.at[last.argval].offset]
+            elif is_uncond(op):
+                b.kind = "jump"
+                b.target = starts[self.at[last.argval].offset]
             else:
-                val = frame.f_globals.get(name)
-                if isinstance(val, (int, float, str, bool)) or val is None:
-                    self.push_const(val)
-                else:
-                    raise RuntimeError("unsupported global: %r" % (name,))
-        elif op == "CALL":
-            mode = self.modes.pop() if self.modes else None
-            n = ins.arg
-            if mode == "print":
-                self.emit("PRINT", n)
+                b.kind = "fall"
+            if b.kind in ("fall", "cond"):
+                nxt = self.index_of[b.end] + 1
+                if nxt < len(self.ins):
+                    b.fall = starts[self.ins[nxt].offset]
+
+    def _add_block(self, instrs):
+        self.blocks.append(Block(len(self.blocks), instrs))
+
+    # ----------------------------------------------------------- what is live
+    def _analyse(self):
+        """Work out which variables depend on the human, and which are fixed."""
+        dyn = [False] * self.nvars
+        for _ in range(self.nvars + 2):
+            new = self._dyn_pass(dyn)
+            if new == dyn:
+                break
+            dyn = new
+        self.dyn_var = dyn
+        sites, vals, _ = self._linear(dyn)
+        self.slot = [(len(sites[i]) > 1) or dyn[i] for i in range(self.nvars)]
+        self.const_val = [UNKNOWN] * self.nvars
+        for i in range(self.nvars):
+            if not self.slot[i] and len(sites[i]) == 1:
+                self.const_val[i] = vals[i][0]
+
+    def _dyn_pass(self, dyn):
+        sites, _, _ = self._linear(dyn)
+        return [any(sites[i]) for i in range(self.nvars)]
+
+    def _linear(self, dyn):
+        """Walk every instruction in the order the machine lays them out.
+
+        The recorder uses this to see which values a variable was given, and
+        to know how deep the stack is when a block starts.
+        """
+        sites = [[] for _ in range(self.nvars)]
+        vals = [[] for _ in range(self.nvars)]
+        at_offset = {}
+        cur_val = [UNKNOWN] * self.nvars
+        assigned = [False] * self.nvars
+        stack = []
+        modes = []
+        for ins in self.ins:
+            at_offset[ins.offset] = list(stack)
+            op = ins.opname
+            if op == "LOAD_CONST":
+                stack.append(Slot(ins.argval, False))
+            elif op in LOAD_FAST_OPS:
+                stack.append(self._read_fast(ins.arg, dyn, cur_val, assigned))
+            elif op == "LOAD_FAST_LOAD_FAST":
+                for nm in ins.argval:
+                    i = self.vnames.index(nm)
+                    stack.append(self._read_fast(i, dyn, cur_val, assigned))
+            elif op == "STORE_FAST":
+                i = ins.arg
+                v = stack.pop() if stack else Slot()
+                sites[i].append(v.dyn)
+                vals[i].append(v.value)
+                cur_val[i] = v.value
+                assigned[i] = True
+            elif op == "BINARY_OP":
+                bb = stack.pop() if stack else Slot()
+                aa = stack.pop() if stack else Slot()
+                res = UNKNOWN
+                if aa.known and bb.known:
+                    res = binary_op(ins.argrepr, aa.value, bb.value)
+                stack.append(Slot(res, aa.dyn or bb.dyn))
+            elif op == "COMPARE_OP":
+                bb = stack.pop() if stack else Slot()
+                aa = stack.pop() if stack else Slot()
+                res = UNKNOWN
+                if aa.known and bb.known:
+                    res = compare_op(ins.argval, aa.value, bb.value)
+                stack.append(Slot(res, aa.dyn or bb.dyn))
+            elif op == "LOAD_GLOBAL":
+                try:
+                    modes.append(self._global(ins))
+                except UnsupportedOp:
+                    self.unsupported.add(ins.offset)
+                    modes.append(None)
+            elif op == "CALL":
+                n = ins.arg
+                args = []
                 for _ in range(n):
-                    self.flag.pop()
-                self.flag.append(False)      # print() returns None
-            elif mode == "input":
-                # The hole. What type it wants is decided by the conversion
-                # the program applies to the result, which we see on the next
-                # call. Until then it is text.
-                self.emit("INPUT")
-                self.flag.pop()              # the prompt
-                self.flag.append(True)       # what the human typed
-            elif mode == "int":
-                # int() applied to the value that was just typed: the hole
-                # itself wants an integer.
-                if self.last_was_input():
-                    self.upgrade_last_input("int")
-                else:
-                    self.emit("TOINT")
-                self.flag.pop()
-                self.flag.append(True)
-            elif mode == "float":
-                if self.last_was_input():
-                    self.upgrade_last_input("float")
-                else:
-                    self.emit("TOFLOAT")
-                self.flag.pop()
-                self.flag.append(True)
+                    args.append(stack.pop() if stack else Slot())
+                mode = modes.pop() if modes else None
+                stack.append(self._result(mode, args))
+            elif op == "POP_TOP":
+                if stack:
+                    stack.pop()
+            elif op == "RETURN_VALUE":
+                if stack:
+                    stack.pop()
+            elif op in COND_JUMPS:
+                if stack:
+                    stack.pop()
+            elif op in ("RESUME", "NOP", "PRECALL", "COPY_FREE_VARS",
+                       "CACHE", "MAKE_CELL", "RETURN_CONST") or is_uncond(op):
+                pass
             else:
-                raise RuntimeError("unsupported call: %r" % (mode,))
-        elif op == "RETURN_VALUE":
-            self.flag.pop()
-            self.emit("P")
-            self.emit("RET")
-        elif op == "POP_TOP":
-            self.flag.pop()
-            self.emit("P")
-        elif op in ("RESUME", "NOP", "CACHE", "JUMP_BACKWARD", "JUMP_FORWARD",
-                    "JUMP_ABSOLUTE", "PRECALL", "COPY_FREE_VARS"):
-            pass
+                self.unsupported.add(ins.offset)
+        for b in self.blocks:
+            if b.start in at_offset:
+                b.entry = at_offset[b.start]
+        return sites, vals, at_offset
+
+    def _read_fast(self, i, dyn, cur_val, assigned):
+        if dyn[i]:
+            return Slot(UNKNOWN, True)
+        return Slot(cur_val[i] if assigned[i] else UNKNOWN, False)
+
+    def _global(self, ins):
+        name = ins.argval
+        if name in ("print", "input", "int", "float"):
+            return name
+        if name not in self.globals:
+            # a builtin such as len or range: nothing to bake in
+            raise UnsupportedOp("the builtin " + str(name), ins.offset)
+        val = self.globals[name]
+        if isinstance(val, (int, float, str, bool)) or val is None:
+            return ("const", name, val)
+        raise UnsupportedOp("the global " + str(name), ins.offset)
+
+    def _result(self, mode, args):
+        if mode == "print":
+            return Slot(None, False)
+        if mode == "input":
+            return Slot(UNKNOWN, True)
+        if mode == "int":
+            a = args[0] if args else Slot()
+            if a.known and is_num(a.value):
+                return Slot(int(a.value), a.dyn)
+            return Slot(UNKNOWN, a.dyn)
+        if mode == "float":
+            a = args[0] if args else Slot()
+            if a.known and is_num(a.value):
+                return Slot(float(a.value), a.dyn)
+            return Slot(UNKNOWN, a.dyn)
+        if isinstance(mode, tuple) and mode[0] == "const":
+            return Slot(mode[2], False)
+        return Slot(UNKNOWN, False)
+
+    # ------------------------------------------------------------ the layout
+    def _layout(self):
+        """Put the blocks in the order they will sit in the tape."""
+        order = []
+        laid = set()
+
+        def succs(b):
+            if b.kind == "cond":
+                if b.cond_dyn:
+                    return [b.fall, b.target]
+                if b.cond_taken:
+                    return [b.target]
+                return [b.fall]
+            if b.kind == "jump":
+                return [b.target]
+            if b.kind == "fall":
+                return [b.fall]
+            return []
+
+        def visit(b):
+            if b is None or b.id in laid:
+                return
+            laid.add(b.id)
+            order.append(b)
+            for s in succs(b):
+                visit(s)
+
+        visit(self.blocks[0])
+        return order
+
+    # ------------------------------------------------------------- the tape
+    def build(self):
+        """Write the tape. Returns the text and a few facts about it."""
+        # first pass: work out every branch, so the layout can be planned
+        for b in self.blocks:
+            try:
+                self._run_block(b, list(b.entry), None)
+            except UnsupportedOp:
+                pass
+        order = self._layout()
+
+        ops = []
+        start = {}
+        for n, b in enumerate(order):
+            lines = []
+            try:
+                self._run_block(b, list(b.entry), lines)
+            except UnsupportedOp as e:
+                if any(ins.offset in self.executed for ins in b.instrs):
+                    raise RecorderError(
+                        "the program needs %s, which this recorder cannot "
+                        "translate yet (offset %d)" % (e.opname, e.offset))
+                lines = ["UNREC %s at offset %d" % (e.opname, e.offset)]
+                b.kind = "ret"
+            # when the fall-through is not the next block, say where to go
+            expect = self._fall_target(b)
+            if expect is not None:
+                nxt = order[n + 1] if n + 1 < len(order) else None
+                if nxt is None or nxt.id != expect.id:
+                    lines.append("JMP @%d" % expect.id)
+            start[b.id] = len(ops) + 2      # line 1 is the SLOTS header
+            ops.extend(lines)
+
+        def patch(m):
+            return str(start[int(m.group(1))])
+
+        text = "\n".join(re.sub(r"@(\d+)", patch, ln) for ln in ops)
+        head = "SLOTS %d" % self.nvars
+        return head + "\n" + text + "\n", order, ops
+
+    def _fall_target(self, b):
+        """The block that runs next when nothing jumps."""
+        if b.kind == "fall":
+            return b.fall
+        if b.kind == "cond":
+            if b.cond_dyn or not b.cond_taken:
+                return b.fall
+        return None
+
+    def _run_block(self, b, stack, out):
+        """Walk one block. out=None means: only work out the branch."""
+        modes = []
+        for ins in b.instrs:
+            op = ins.opname
+            if op == "LOAD_CONST":
+                stack.append(Slot(ins.argval, False))
+                if out is not None:
+                    out.append(const_line(ins.argval))
+            elif op in LOAD_FAST_OPS:
+                i = ins.arg
+                stack.append(self._fast_slot(i))
+                if out is not None:
+                    out.extend(self._fast_lines(i))
+            elif op == "LOAD_FAST_LOAD_FAST":
+                for nm in ins.argval:
+                    i = self.vnames.index(nm)
+                    stack.append(self._fast_slot(i))
+                    if out is not None:
+                        out.extend(self._fast_lines(i))
+            elif op == "STORE_FAST":
+                if stack:
+                    stack.pop()
+                if out is not None:
+                    out.append("STORED %d" % ins.arg)
+            elif op == "BINARY_OP":
+                bb = stack.pop() if stack else Slot()
+                aa = stack.pop() if stack else Slot()
+                res = UNKNOWN
+                if aa.known and bb.known:
+                    res = binary_op(ins.argrepr, aa.value, bb.value)
+                stack.append(Slot(res, aa.dyn or bb.dyn))
+                if out is not None:
+                    out.append("OP %s" % ins.argrepr)
+            elif op == "COMPARE_OP":
+                bb = stack.pop() if stack else Slot()
+                aa = stack.pop() if stack else Slot()
+                res = UNKNOWN
+                if aa.known and bb.known:
+                    res = compare_op(ins.argval, aa.value, bb.value)
+                stack.append(Slot(res, aa.dyn or bb.dyn))
+                if out is not None:
+                    out.append("CMP %s" % ins.argval)
+            elif op in COND_JUMPS:
+                v = stack.pop() if stack else Slot()
+                taken = None
+                if v.dyn or not v.known:
+                    b.cond_dyn = True
+                else:
+                    b.cond_dyn = False
+                    taken = bool(v.value) if op == "POP_JUMP_IF_TRUE" \
+                        else (not v.value)
+                b.cond_taken = bool(taken)
+                if out is not None:
+                    if b.cond_dyn:
+                        name = "JMPT" if op == "POP_JUMP_IF_TRUE" else "JMPF"
+                        out.append("%s @%d" % (name, b.target.id))
+                    elif taken:
+                        out.append("JMP @%d" % b.target.id)
+            elif op in UNCOND_JUMPS:
+                if out is not None:
+                    out.append("JMP @%d" % b.target.id)
+            elif op == "LOAD_GLOBAL":
+                modes.append(self._global(ins))
+            elif op == "CALL":
+                n = ins.arg
+                args = []
+                for _ in range(n):
+                    args.append(stack.pop() if stack else Slot())
+                mode = modes.pop() if modes else None
+                res = self._result(mode, args)
+                stack.append(res)
+                if out is not None:
+                    self._emit_call(mode, n, args, res, out, ins.offset)
+                    if mode == "input":
+                        # remember which hole produced this value, so a
+                        # later int() or float() can name the type
+                        stack[-1].src = len(out) - 1
+            elif op == "POP_TOP":
+                if stack:
+                    stack.pop()
+                if out is not None:
+                    out.append("P")
+            elif op == "RETURN_VALUE":
+                if stack:
+                    stack.pop()
+                if out is not None:
+                    out.append("P")
+                    out.append("RET")
+            elif op == "RETURN_CONST":
+                if out is not None:
+                    out.append("RET")
+            elif op in NO_STACK:
+                pass
+            else:
+                raise UnsupportedOp(op, ins.offset)
+
+    def _emit_call(self, mode, n, args, res, out, offset):
+        if mode == "print":
+            out.append("PRINT %d" % n)
+        elif mode == "input":
+            out.append("INPUT")
+        elif mode == "int":
+            src = args[0].src if args else None
+            if src is not None:
+                out[src] = "INPUT int"
+            else:
+                out.append("TOINT")
+        elif mode == "float":
+            src = args[0].src if args else None
+            if src is not None:
+                out[src] = "INPUT float"
+            else:
+                out.append("TOFLOAT")
+        elif isinstance(mode, tuple) and mode[0] == "const":
+            raise UnsupportedOp("a call to " + str(mode[1]), offset)
         else:
-            raise RuntimeError("unsupported opcode: %s" % op)
+            raise UnsupportedOp("a call this recorder cannot translate",
+                                offset)
+
+    def _fast_slot(self, i):
+        if self.slot[i]:
+            return Slot(UNKNOWN, True)
+        return Slot(self.const_val[i], False)
+
+    def _fast_lines(self, i):
+        if self.slot[i]:
+            return ["LOADD %d" % i]
+        return [const_line(self.const_val[i])]
+
+
+def const_line(v):
+    """One tape line for a constant."""
+    if isinstance(v, bool):
+        return "C b %d" % (1 if v else 0)
+    if isinstance(v, int):
+        return "C i %d" % v
+    if isinstance(v, float):
+        return "C f %r" % v
+    if isinstance(v, str):
+        return "C s %s" % v.encode("utf-8").hex()
+    return "C n"
 
 
 def load_target(path, func_name):
@@ -195,6 +617,38 @@ def load_target(path, func_name):
     return ns[func_name]
 
 
+def run_once(func, samples):
+    """Run the program once, to see which parts of it are really used."""
+    feed = InputFeed(samples)
+    real_input = builtins.input
+    builtins.input = lambda prompt="": feed.take(prompt).lstrip("\ufeff")
+    executed = set()
+    note = ""
+    mon = sys.monitoring
+    tool = 2
+    try:
+        mon.use_tool_id(tool, "tapehole-recorder")
+    except ValueError:
+        tool = None
+
+    def on_instr(codeobj, offset):
+        executed.add(offset)
+
+    if tool is not None:
+        mon.register_callback(tool, mon.events.INSTRUCTION, on_instr)
+        mon.set_local_events(tool, func.__code__, mon.events.INSTRUCTION)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            func()
+    except Exception as e:                       # noqa: BLE001
+        note = "%s: %s" % (type(e).__name__, e)
+    finally:
+        if tool is not None:
+            mon.set_local_events(tool, func.__code__, 0)
+        builtins.input = real_input
+    return executed, note
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--target", required=True)
@@ -202,37 +656,41 @@ def main():
     ap.add_argument("--inputs", required=True,
                     help="json file with the sample values for the recording")
     ap.add_argument("--out", default="tape.txt")
+    ap.add_argument("--no-run", action="store_true",
+                    help="do not run the program; build the tape from the "
+                         "program's own code only")
     args = ap.parse_args()
 
     with open(args.inputs, "r", encoding="utf-8-sig") as f:
         samples = json.load(f)
 
-    feed = InputFeed(samples)
-    real_input = builtins.input
-    builtins.input = lambda prompt="": feed.take(prompt).lstrip("\ufeff")
-
     func = load_target(args.target, args.func)
     code = func.__code__
 
-    tape = Tape(code)
-    mon = sys.monitoring
-    tool = 2
-    mon.use_tool_id(tool, "recorder")
-    mon.register_callback(tool, mon.events.INSTRUCTION, tape.on_instr)
-    mon.set_local_events(tool, code, mon.events.INSTRUCTION)
+    executed = set()
+    note = ""
+    if not args.no_run:
+        executed, note = run_once(func, samples)
+
     try:
-        result = func()
-    finally:
-        mon.set_local_events(tool, code, 0)
-        builtins.input = real_input
+        prog = Program(code, getattr(func, "__globals__", {}))
+        prog.executed = executed
+        text, order, ops = prog.build()
+    except RecorderError as e:
+        sys.stderr.write("[recorder] %s\n" % e)
+        raise SystemExit(1)
 
     with open(args.out, "w", encoding="utf-8") as f:
-        f.write("SLOTS %d\n" % len(tape.vnames))
-        f.write("\n".join(tape.ops) + "\n")
+        f.write(text)
 
-    sys.stderr.write(
-        "[recorder] %d ops, %d dynamic slots=%s, recorded result=%r\n"
-        % (len(tape.ops), len(tape.dyn), sorted(tape.dyn), result))
+    holes = sum(1 for ln in ops if ln.split(" ")[0] == "INPUT")
+    jumps = sum(1 for ln in ops if ln.split(" ")[0] in ("JMP", "JMPF", "JMPT"))
+    msg = ("[recorder] %d ops, %d holes, %d jumps, %d blocks, "
+           "slots=%s" % (len(ops), holes, jumps, len(order),
+                         sorted(i for i in range(prog.nvars) if prog.slot[i])))
+    if note:
+        msg += "\n[recorder] the sample run stopped early (%s)" % note
+    sys.stderr.write(msg + "\n")
 
 
 if __name__ == "__main__":

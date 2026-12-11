@@ -124,15 +124,46 @@ def main():
         print("    ok   hole 1 accepted a decimal after the override")
     os.remove(table)
 
-    print("checking that the executable carries no interpreter runtime")
-    with open(exe, "rb") as f:
-        blob = f.read()
-    for needle in FORBIDDEN:
-        if needle in blob:
-            failures.append("the executable contains %r" % needle)
-            print("    FAIL contains %r" % needle)
+    print("checking that a branch and a loop follow the answer")
+    # The same executable, a different answer at the hole: which branch the
+    # program takes and how many times the loop runs must follow the answer.
+    branch = os.path.join(ROOT, "examples", "branch.py")
+    proc = sh([sys.executable, os.path.join(ROOT, "scripts", "build.py"),
+               "--target", branch,
+               "--inputs", os.path.join(ROOT, "examples", "branch.inputs.json"),
+               "--out", os.path.join(ROOT, "dist", "tapehole_branch")],
+              cwd=ROOT)
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stdout.decode("utf-8", "replace"))
+        sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
+        raise SystemExit("the build of the branch example failed")
+
+    bexe = os.path.join(ROOT, "dist", "tapehole_branch")
+    if sys.platform == "win32":
+        bexe += ".exe"
+
+    for n in ["0", "1", "3", "10", "11", "25"]:
+        stdin_text = n + "\n"
+        ec, eo, _ = run_exe(bexe, stdin_text, ROOT)
+        pc, po, _ = run_python(branch, stdin_text, ROOT)
+        label = "n=%s" % n
+        if ec != pc or eo != po:
+            failures.append("branch %s: exe=%r py=%r" % (label, eo, po))
+            print("    FAIL %s" % label)
         else:
-            print("    ok   no %r" % needle)
+            shown = eo.decode("utf-8", "replace").strip().replace("\n", " | ")
+            print("    ok   %s -> %s" % (label, shown))
+
+    print("checking that the executable carries no interpreter runtime")
+    for name in (exe, bexe):
+        with open(name, "rb") as f:
+            blob = f.read()
+        for needle in FORBIDDEN:
+            if needle in blob:
+                failures.append("%s contains %r" % (name, needle))
+                print("    FAIL %s contains %r" % (name, needle))
+            else:
+                print("    ok   %s has no %r" % (os.path.basename(name), needle))
 
     print("")
     if failures:

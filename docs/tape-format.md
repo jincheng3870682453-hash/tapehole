@@ -32,6 +32,10 @@ recorded function, slot 1 the second, and so on.
 | `INPUT [type]` | print the prompt on top of the stack, read a line, check it against `type`, push the typed value |
 | `TOINT` | pop a string, parse it as an integer, push the result |
 | `TOFLOAT` | pop a string, parse it as a float, push the result |
+| `JMP <line>` | jump to that line of the tape |
+| `JMPF <line>` | pop a yes/no value; jump to that line when it is false |
+| `JMPT <line>` | pop a yes/no value; jump to that line when it is true |
+| `UNREC <text>` | a branch that was never recorded; running it stops the program |
 | `RET` | stop |
 
 Operators for `OP`: `+`, `-`, `*`, `/`, `//`, `%`.
@@ -81,13 +85,87 @@ stored in slots and read back with `LOADD`.
 That is the whole trick. A tape that says `C i 4` is frozen. A tape that says
 `LOADD 0` still works when the human types something else.
 
-## Known limitation
+## The jump structure
 
-Control flow is frozen. The recorder writes down the instructions in the order
-they happened, so a loop appears as its body repeated once per iteration, and
-an `if` appears as the branch that was actually taken.
+The tape is not a flat list. It holds the program's own shape, so a loop is
+written down once and the number of times it runs is decided when the program
+runs.
 
-If the value a human types decides how many times a loop runs, or which branch
-an `if` takes, a different input produces a wrong answer. Fixing this means
-giving the tape a real jump structure: storing "where to jump" instead of
-unrolling the jump.
+A line number in a jump is the line of the tape file, counting the `SLOTS`
+header as line 1.
+
+| Instruction | What it does |
+|---|---|
+| `JMP <line>` | always go to that line |
+| `JMPF <line>` | go to that line when the yes/no value on top is false |
+| `JMPT <line>` | go to that line when the yes/no value on top is true |
+
+Here is the whole of `examples/branch.py` as a tape:
+
+```
+SLOTS 3
+C s 6e203d20
+INPUT int
+STORED 0
+LOADD 0
+C i 10
+CMP >
+JMPF 42
+C s 626967
+LOADD 0
+PRINT 2
+P
+JMP 14
+C i 0
+STORED 1
+C i 0
+STORED 2
+LOADD 2
+LOADD 0
+CMP <
+JMPF 35
+LOADD 1
+LOADD 2
+OP +
+STORED 1
+LOADD 2
+C i 1
+OP +
+STORED 2
+LOADD 2
+LOADD 0
+CMP <
+JMPF 35
+JMP 22
+C s 6f7574203d
+LOADD 1
+PRINT 2
+P
+LOADD 1
+P
+RET
+C s 736d616c6c
+LOADD 0
+PRINT 2
+P
+JMP 14
+```
+
+Line 22 is the body of the loop, written down once. Line 34 jumps back to it.
+The program that reads this tape is the program the original author wrote.
+
+## When a branch cannot be translated
+
+A branch whose condition cannot change — `if 3 > 5` — is written down as the
+one way it can go. That is not a guess: the condition is fixed.
+
+A branch that *can* change keeps both sides, even if the sample run only went
+down one of them. If that other side needs code the recorder cannot translate
+(so far: `for` loops, function calls, lists), the tape marks it:
+
+```
+UNREC FOR_ITER at offset 124
+```
+
+Running into that mark stops the program with a clear message instead of
+running something wrong.

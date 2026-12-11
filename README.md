@@ -64,6 +64,31 @@ Give it different input, get a different answer — same executable:
 | `amy / 7 / 2.25` | `total = 31.5` |
 | `李雷 / 4 / 10.0` | `total = 80.0` |
 
+## The control flow follows the answer
+
+The tape keeps the program's own jump structure. A `while` loop is written
+down **once**, and the tape says where to jump — so how many times the loop
+runs, and which branch an `if` takes, are decided when the program runs, not
+when it was recorded.
+
+```python
+n = int(input("n = "))
+total = 0
+k = 0
+while k < n:
+    total = total + k
+    k = k + 1
+print("out =", total)
+```
+
+| input | output |
+|---|---|
+| `3` | `out = 3` |
+| `7` | `out = 21` |
+| `25` | `out = 300` |
+
+One executable, one recording. The loop is not unrolled.
+
 ## How it works
 
 ```
@@ -81,9 +106,10 @@ Give it different input, get a different answer — same executable:
                                                                  └──────────────┘
 ```
 
-1. **Record** (`tapehole/recorder.py`) — uses `sys.monitoring` to observe the
-   program. Values that came from a human are stored in numbered slots, not
-   baked in as constants. Each hole records the type the program wanted.
+1. **Record** (`tapehole/recorder.py`) — watches the program run, then writes
+   down its own jump structure. Values that came from a human are stored in
+   numbered slots, not baked in as constants. Each hole records the type the
+   program wanted.
 2. **Embed** (`engine/build.rs`) — the tape is compiled into the binary with
    `include_str!`, so the executable stands alone.
 3. **Replay** (`engine/src/main.rs`) — the Rust engine executes the tape. At
@@ -93,24 +119,31 @@ Give it different input, get a different answer — same executable:
 
 ### The tape
 
-A tape is plain text. This is a real excerpt from `examples/demo.py`:
+A tape is plain text. This is a real excerpt from `examples/branch.py`:
 
 ```
-SLOTS 5
-C s 6e616d65203d20     <- "name = "
-INPUT                  <- the hole: ask the human here
-STORED 0               <- put what they typed into slot 0
+SLOTS 3
 C s 6e203d20           <- "n = "
-INPUT
-TOINT                  <- the hole: this one must be an integer
+INPUT int              <- the hole: an integer, checked by the gate
+STORED 0
+...
+LOADD 0                <- the answer, read back
+C i 10
+CMP >
+JMPF 42                <- the "small" branch, when the answer says so
+...
+LOADD 1                <- the body of the loop, written down once
+LOADD 2
+OP +
 STORED 1
 ...
-LOADD 2                <- read it back from the slot
-OP *
+JMP 13                 <- and back to the top of the body
 ```
 
-`LOADD` is the whole trick. Instead of the constant `4`, the tape says
-"slot 0", so the same executable can be handed `7` tomorrow.
+Two things make it work. `LOADD` instead of a constant: instead of the number
+`4`, the tape says "slot 0", so the same executable can be handed `7`
+tomorrow. And the jumps: the body of the loop is written down **once**, and
+the tape says where to go.
 
 ## Quick start
 
@@ -196,6 +229,7 @@ Numbers taken from this repository's own CI run:
 | Runs with `PATH` reduced to `C:\Windows\System32` | **yes** |
 | Runs from an unrelated working directory | **yes** |
 | Bad input | blocked, exit code `2` |
+| Loop count and branch follow the answer | **yes** |
 
 The line endings follow the platform, exactly like Python's own `print`: CRLF on
 Windows, LF on Linux and macOS. That is why the executable is byte-identical to
@@ -205,28 +239,21 @@ the original program everywhere, not just on one operating system.
 
 Read this before you rely on it.
 
-**1. Control flow is frozen.** How many times a loop runs, and which branch an
-`if` takes, is decided by the recording. If the input decides the control
-flow, a different input produces a wrong answer:
+**1. Not everything is in the tape yet.** The control flow that `while` and
+`if`/`else` need is in there, so the number of times a loop runs and which
+branch an `if` takes follow the answer. What is still missing: `for` loops,
+function calls other than `print`/`input`/`int`/`float`, lists,
+dictionaries, classes, exceptions. The recorder stops with a clear error
+rather than producing something wrong.
 
-```python
-n = int(input("n = "))
-total = 0
-k = 0
-while k < n:      # recorded with n=3 -> the loop is unrolled 3 times
-    total = total + k
-    k = k + 1
-```
+A branch whose condition cannot change — say `if 3 > 5` — is written down as
+the one way it can go. That is not a guess: the condition is fixed, so the
+answer never changes.
 
-Recorded with `n=3`, the executable still adds three numbers when you feed it
-`5`. This is the single biggest limitation of version 1, and it is the reason
-the tape has to grow a real jump structure before it can handle arbitrary
-input.
-
-**2. Supported operations.** Arithmetic, comparisons, `%`, `print`, `input`,
-`int()`, `float()`, local variables, `while` loops, `if`/`else`. Anything
-else — lists, dictionaries, function calls, `for` loops — stops the recorder
-with a clear error rather than producing something wrong.
+**2. A branch that was never taken.** If a branch needs code the recorder
+cannot translate, and the sample run never went down that road, the tape marks
+it. Reaching it stops the program with a clear message instead of running
+something wrong.
 
 **3. One function.** The recorder traces a single function, named with
 `--func`.

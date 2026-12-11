@@ -107,8 +107,8 @@ fn arithmetic(op: &str, a: &Value, b: &Value) -> Value {
         ("+", Value::I(x), Value::I(y)) => Value::I(x + y),
         ("-", Value::I(x), Value::I(y)) => Value::I(x - y),
         ("*", Value::I(x), Value::I(y)) => Value::I(x * y),
-        ("//", Value::I(x), Value::I(y)) => Value::I(x.div_euclid(*y)),
-        ("%", Value::I(x), Value::I(y)) => Value::I(x.rem_euclid(*y)),
+        ("//", Value::I(x), Value::I(y)) => Value::I(floor_div(*x, *y)),
+        ("%", Value::I(x), Value::I(y)) => Value::I(floor_mod(*x, *y)),
         _ => {
             let x = to_f(a);
             let y = to_f(b);
@@ -123,6 +123,22 @@ fn arithmetic(op: &str, a: &Value, b: &Value) -> Value {
             }
         }
     }
+}
+
+/// Division that rounds down, the way Python does it.
+fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b;
+    let r = a % b;
+    if r != 0 && ((r < 0) != (b < 0)) {
+        q - 1
+    } else {
+        q
+    }
+}
+
+/// The rest of a division, with the sign of the divisor, like Python.
+fn floor_mod(a: i64, b: i64) -> i64 {
+    a - floor_div(a, b) * b
 }
 
 /// Comparison of two recorded values.
@@ -234,6 +250,33 @@ fn holes_of(text: &str) -> Vec<HoleType> {
     out
 }
 
+/// Where a jump goes: the line of the tape it names.
+fn jump_to(line_at: &HashMap<usize, usize>, arg: &str) -> usize {
+    match arg
+        .trim()
+        .parse::<usize>()
+        .ok()
+        .and_then(|n| line_at.get(&n))
+    {
+        Some(&i) => i,
+        None => {
+            eprintln!(
+                "[engine] the tape jumps to a line that is not there: {}",
+                arg
+            );
+            std::process::exit(2);
+        }
+    }
+}
+
+/// A jump needs a yes or no value. Anything else means a broken tape.
+fn truthy(v: &Option<Value>) -> Option<bool> {
+    match v {
+        Some(Value::B(b)) => Some(*b),
+        _ => None,
+    }
+}
+
 fn main() {
     // The tape is compiled INTO the executable, so it runs on its own.
     // Passing a path as argument 1 still lets you run a different recording.
@@ -327,21 +370,34 @@ fn main() {
     let mut stack: Vec<Value> = Vec::new();
     let mut hole_index: usize = 0;
 
-    for line in text.lines() {
-        if line.trim().is_empty() {
+    // The tape is a list of instructions and a jump names a line of it.
+    // The program counter walks that list, so a loop in the tape is a loop
+    // in the program instead of a loop written out again and again.
+    let mut prog: Vec<(usize, String, String)> = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let t = line.trim();
+        if t.is_empty() {
             continue;
         }
-        let mut it = line.splitn(2, ' ');
-        let op = it.next().unwrap_or("");
+        let mut it = t.splitn(2, ' ');
+        let op = it.next().unwrap_or("").to_string();
         let arg = it.next().unwrap_or("").trim().to_string();
+        prog.push((n + 1, op, arg));
+    }
+    let mut line_at: HashMap<usize, usize> = HashMap::new();
+    for (i, p) in prog.iter().enumerate() {
+        line_at.insert(p.0, i);
+    }
 
-        if op == "SLOTS" {
-            let n: usize = arg.parse().unwrap();
-            slots = vec![Value::I(0); n];
-            continue;
-        }
+    let mut pc: usize = 0;
+    while pc < prog.len() {
+        let (_, op, arg) = prog[pc].clone();
 
-        match op {
+        match op.as_str() {
+            "SLOTS" => {
+                let n: usize = arg.parse().unwrap();
+                slots = vec![Value::I(0); n];
+            }
             "C" => {
                 let mut p = arg.splitn(2, ' ');
                 let ty = p.next().unwrap_or("n");
@@ -368,6 +424,10 @@ fn main() {
             "OP" => {
                 let b = stack.pop().expect("stack underflow");
                 let a = stack.pop().expect("stack underflow");
+                if matches!(arg.as_str(), "/" | "//" | "%") && to_f(&b) == 0.0 {
+                    eprintln!("[engine] division by zero");
+                    std::process::exit(2);
+                }
                 stack.push(arithmetic(&arg, &a, &b));
             }
             "CMP" => {
@@ -473,9 +533,47 @@ fn main() {
                     }
                 }
             }
+            "JMP" => {
+                pc = jump_to(&line_at, &arg);
+                continue;
+            }
+            "JMPF" => {
+                let v = stack.pop();
+                match truthy(&v) {
+                    Some(false) => {
+                        pc = jump_to(&line_at, &arg);
+                        continue;
+                    }
+                    Some(true) => {}
+                    None => {
+                        eprintln!("[engine] a jump needs a yes or no value");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "JMPT" => {
+                let v = stack.pop();
+                match truthy(&v) {
+                    Some(true) => {
+                        pc = jump_to(&line_at, &arg);
+                        continue;
+                    }
+                    Some(false) => {}
+                    None => {
+                        eprintln!("[engine] a jump needs a yes or no value");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "UNREC" => {
+                eprintln!("[engine] this branch was never recorded: {}", arg);
+                eprintln!("[engine] blocked here, the program did not continue");
+                std::process::exit(2);
+            }
             "RET" => break,
             _ => {}
         }
+        pc += 1;
     }
     let _ = io::stdout().flush();
 }
@@ -509,6 +607,15 @@ mod tests {
         assert_eq!(arithmetic("*", &Value::I(4), &Value::I(3)), Value::I(12));
         assert_eq!(arithmetic("//", &Value::I(7), &Value::I(3)), Value::I(2));
         assert_eq!(arithmetic("%", &Value::I(7), &Value::I(3)), Value::I(1));
+    }
+
+    #[test]
+    fn division_rounds_down_the_way_python_does() {
+        assert_eq!(arithmetic("//", &Value::I(7), &Value::I(3)), Value::I(2));
+        assert_eq!(arithmetic("//", &Value::I(-7), &Value::I(2)), Value::I(-4));
+        assert_eq!(arithmetic("//", &Value::I(7), &Value::I(-2)), Value::I(-4));
+        assert_eq!(arithmetic("%", &Value::I(7), &Value::I(-2)), Value::I(-1));
+        assert_eq!(arithmetic("%", &Value::I(-7), &Value::I(2)), Value::I(1));
     }
 
     #[test]
@@ -625,6 +732,23 @@ mod tests {
         assert_eq!(map.get(&0), Some(&HoleType::Float));
         assert_eq!(map.get(&1), Some(&HoleType::Str));
         let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn a_jump_finds_the_line_it_names() {
+        let mut at: HashMap<usize, usize> = HashMap::new();
+        at.insert(1, 0);
+        at.insert(9, 3);
+        assert_eq!(jump_to(&at, "9"), 3);
+        assert_eq!(jump_to(&at, " 1 "), 0);
+    }
+
+    #[test]
+    fn a_jump_needs_a_yes_or_no_value() {
+        assert_eq!(truthy(&Some(Value::B(true))), Some(true));
+        assert_eq!(truthy(&Some(Value::B(false))), Some(false));
+        assert_eq!(truthy(&Some(Value::I(1))), None);
+        assert_eq!(truthy(&None), None);
     }
 
     #[test]
