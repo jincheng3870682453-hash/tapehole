@@ -345,6 +345,8 @@ enum Op {
     StoreSlotJ(usize, usize),
     /// push (slot[a] <op> a whole number) <cmp> a whole number
     Op1cCmp(Arith, Cmp, usize, i64, i64),
+    /// call a function: the arguments go into its own slots, then jump
+    Call(usize, usize, usize),
     Unrec(String),
     Ret,
 }
@@ -782,6 +784,13 @@ fn parse_tape(text: &str) -> Result<Vec<Op>, String> {
                 let t = jump(&at, p.next().unwrap_or(""))?;
                 Op::StoreSlotJ(s, t)
             }
+            "CALL" => {
+                let mut p = arg.split_whitespace();
+                let t = jump(&at, p.next().unwrap_or(""))?;
+                let base = number(p.next().unwrap_or(""), "slot")?;
+                let n = number(p.next().unwrap_or(""), "argument count")?;
+                Op::Call(t, base, n)
+            }
             "OP1CCMP" => {
                 let mut p = arg.split_whitespace();
                 let a = Arith::parse(p.next().unwrap_or(""))?;
@@ -863,6 +872,11 @@ fn check_slots(prog: &[Op]) -> Result<(), String> {
             }
             Op::IncrJmpc(_, d, _, _, _, _) => want(*d)?,
             Op::ForiStore(s, _) => want(*s)?,
+            Op::Call(_, base, n) => {
+                for i in 0..*n {
+                    want(base + i)?;
+                }
+            }
             _ => {}
         }
     }
@@ -1028,6 +1042,8 @@ fn main() {
 
     let mut slots: Vec<Value> = Vec::new();
     let mut stack: Vec<Value> = Vec::new();
+    // where to go back to when a function returns
+    let mut returns: Vec<usize> = Vec::new();
     let mut hole_index: usize = 0;
     let mut pc: usize = 0;
 
@@ -1623,7 +1639,28 @@ fn main() {
                 eprintln!("[engine] blocked here, the program did not continue");
                 std::process::exit(2);
             }
-            Op::Ret => break,
+            Op::Call(target, base, nargs) => {
+                // the arguments go into the callee's own slots, the last
+                // one first, so each one lands where it belongs
+                for i in (0..*nargs).rev() {
+                    let v = stack.pop().unwrap_or(Value::N);
+                    if let Some(slot) = slots.get_mut(base + i) {
+                        *slot = v;
+                    }
+                }
+                returns.push(pc + 1);
+                pc = *target;
+                continue;
+            }
+            Op::Ret => {
+                // a function hands control back; the last return stops the
+                // program
+                if let Some(back) = returns.pop() {
+                    pc = back;
+                    continue;
+                }
+                break;
+            }
         }
         pc += 1;
     }

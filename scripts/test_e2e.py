@@ -184,6 +184,35 @@ def main():
             shown = eo.decode("utf-8", "replace").strip().replace("\n", " | ")
             print("    ok   %s -> %s" % (label, shown))
 
+    print("checking that a program with functions follows the answer")
+    # A program that calls a function, and one that calls itself.
+    funcs = os.path.join(ROOT, "examples", "functions.py")
+    proc = sh([sys.executable, os.path.join(ROOT, "scripts", "build.py"),
+               "--target", funcs,
+               "--inputs", os.path.join(ROOT, "examples", "functions.inputs.json"),
+               "--out", os.path.join(ROOT, "dist", "tapehole_functions")],
+              cwd=ROOT)
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stdout.decode("utf-8", "replace"))
+        sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
+        raise SystemExit("the build of the functions example failed")
+
+    fexe2 = os.path.join(ROOT, "dist", "tapehole_functions")
+    if sys.platform == "win32":
+        fexe2 += ".exe"
+
+    for n in ["0", "1", "5", "10"]:
+        stdin_text = n + "\n"
+        ec, eo, _ = run_exe(fexe2, stdin_text, ROOT)
+        pc, po, _ = run_python(funcs, stdin_text, ROOT)
+        label = "n=%s" % n
+        if ec != pc or eo != po:
+            failures.append("functions %s: exe=%r py=%r" % (label, eo, po))
+            print("    FAIL %s" % label)
+        else:
+            shown = eo.decode("utf-8", "replace").strip().replace("\n", " | ")
+            print("    ok   %s -> %s" % (label, shown))
+
     print("checking a program with a lot of constants")
     # A program with more than 255 different constants needs the
     # EXTENDED_ARG instruction. The recorder has to see past it, or the

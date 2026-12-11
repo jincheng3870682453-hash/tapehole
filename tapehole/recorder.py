@@ -177,18 +177,40 @@ class Block:
         self.cond_taken = False   # the branch is taken, when it is fixed
 
 
-class Program:
-    """The recorded function, seen as a graph of blocks."""
+class FunctionInfo:
+    """One function of the recorded program.
 
-    def __init__(self, code, globals_):
+    Every function gets its own place in the slot list, so a function can
+    use the same slot numbers as the one that called it.
+    """
+
+    def __init__(self, name, code, index):
+        self.name = name
+        self.code = code
+        self.index = index
+        self.base = 0
+
+
+class Program:
+    """One function of the recorded program, seen as a graph of blocks."""
+
+    def __init__(self, code, globals_, registry=None, base=0, name="run",
+                 index=0, entry=True):
         self.code = code
         self.globals = globals_
+        self.registry = registry if registry is not None else {}
+        self.base = base
+        self.name = name
+        self.index = index
+        self.entry = entry
         self.ins = list(dis.get_instructions(code, show_caches=False))
         self.at = {}
         for i in self.ins:
             self.at[i.offset] = i
         self.vnames = list(code.co_varnames)
         self.nvars = len(self.vnames)
+        # the arguments come from whoever calls the function
+        self.nargs = code.co_argcount
         self.index_of = {}
         for n, i in enumerate(self.ins):
             self.index_of[i.offset] = n
@@ -261,6 +283,10 @@ class Program:
                 break
             dyn = new
         self.dyn_var = dyn
+        # an argument belongs to the one that called, so its value is
+        # never fixed
+        for i in range(min(self.nargs, self.nvars)):
+            dyn[i] = True
         sites, vals, _ = self._linear(dyn)
         loop_vars = self._loop_vars()
         self.slot = [(len(sites[i]) > 1) or dyn[i] or (i in loop_vars)
@@ -383,7 +409,13 @@ class Program:
                 for _ in range(n):
                     args.append(stack.pop() if stack else Slot())
                 mode = modes.pop() if modes else None
-                stack.append(self._result(mode, args))
+                if isinstance(mode, FunctionInfo):
+                    # the arguments stay on the stack: the call takes them
+                    for a in reversed(args):
+                        stack.append(a)
+                    stack.append(Slot(UNKNOWN, any(a.dyn for a in args)))
+                else:
+                    stack.append(self._result(mode, args))
             elif op == "GET_ITER":
                 v = stack.pop() if stack else Slot()
                 stack.append(Slot(UNKNOWN, v.dyn))
@@ -404,8 +436,11 @@ class Program:
             elif op in COND_JUMPS:
                 if stack:
                     stack.pop()
+            elif op == "RETURN_CONST":
+                if not self.entry:
+                    stack.append(Slot(ins.argval, False))
             elif op in ("RESUME", "NOP", "PRECALL", "COPY_FREE_VARS",
-                       "CACHE", "MAKE_CELL", "RETURN_CONST",
+                       "CACHE", "MAKE_CELL",
                        "EXTENDED_ARG") or is_uncond(op):
                 pass
             else:
@@ -433,6 +468,9 @@ class Program:
         val = self.globals[name]
         if isinstance(val, (int, float, str, bool)) or val is None:
             return ("const", name, val)
+        info = self.registry.get(name)
+        if info is not None:
+            return info
         raise UnsupportedOp("the global " + str(name), ins.offset)
 
     def _result(self, mode, args):
@@ -488,8 +526,8 @@ class Program:
         return order
 
     # ------------------------------------------------------------- the tape
-    def build(self):
-        """Write the tape. Returns the text and a few facts about it."""
+    def prepare(self):
+        """Work out the blocks of this function and the lines they make."""
         # first pass: work out every branch, so the layout can be planned
         for b in self.blocks:
             try:
@@ -520,19 +558,12 @@ class Program:
 
         prepared = self._fold_counter(prepared)
         prepared = self._fold_loop_back(prepared)
+        return order, prepared
 
-        ops = []
-        start = {}
-        for b, lines in prepared:
-            start[b.id] = len(ops) + 2      # line 1 is the SLOTS header
-            ops.extend(lines)
+    def build(self):
+        """Write the tape. Returns the text and a few facts about it."""
+        return build_tape([self])
 
-        def patch(m):
-            return str(start[int(m.group(1))])
-
-        text = "\n".join(re.sub(r"@(\d+)", patch, ln) for ln in ops)
-        head = "SLOTS %d" % self.nvars
-        return head + "\n" + text + "\n", order, ops
 
     def _fold_counter(self, prepared):
         """Fold a counter and the comparison that follows it.
@@ -690,7 +721,7 @@ class Program:
                 if stack:
                     stack.pop()
                 if out is not None:
-                    out.append("STORED %d" % ins.arg)
+                    out.append("STORED %d" % (self.base + ins.arg))
             elif op == "BINARY_OP":
                 bb = stack.pop() if stack else Slot()
                 aa = stack.pop() if stack else Slot()
@@ -750,28 +781,49 @@ class Program:
                 for _ in range(n):
                     args.append(stack.pop() if stack else Slot())
                 mode = modes.pop() if modes else None
-                res = self._result(mode, args)
-                stack.append(res)
-                if out is not None:
-                    self._emit_call(mode, n, args, res, out, ins.offset)
-                    if mode == "input":
-                        # remember which hole produced this value, so a
-                        # later int() or float() can name the type
-                        stack[-1].src = len(out) - 1
+                if isinstance(mode, FunctionInfo):
+                    # the arguments stay on the stack: the call takes them
+                    for a in reversed(args):
+                        stack.append(a)
+                    res = Slot(UNKNOWN, any(a.dyn for a in args))
+                    stack.append(res)
+                    if out is not None:
+                        out.append("CALL @p%d %d %d"
+                                   % (mode.index, mode.base, n))
+                else:
+                    res = self._result(mode, args)
+                    stack.append(res)
+                    if out is not None:
+                        self._emit_call(mode, n, args, res, out, ins.offset)
+                        if mode == "input":
+                            # remember which hole produced this value, so a
+                            # later int() or float() can name the type
+                            stack[-1].src = len(out) - 1
             elif op == "POP_TOP":
                 if stack:
                     stack.pop()
                 if out is not None:
                     out.append("P")
             elif op == "RETURN_VALUE":
-                if stack:
-                    stack.pop()
-                if out is not None:
-                    out.append("P")
+                if self.entry:
+                    if stack:
+                        stack.pop()
+                    if out is not None:
+                        out.append("P")
+                        out.append("RET")
+                elif out is not None:
+                    # the result stays on the stack for the one that called
                     out.append("RET")
             elif op == "RETURN_CONST":
-                if out is not None:
-                    out.append("RET")
+                if self.entry:
+                    if out is not None:
+                        out.append("RET")
+                else:
+                    # the result stays on the stack for the one that called
+                    stack.append(Slot(ins.argval, False))
+                    if out is not None:
+                        out.append(const_line(ins.argval))
+                        out.append("RET")
             elif op in NO_STACK:
                 pass
             else:
@@ -811,8 +863,50 @@ class Program:
 
     def _fast_lines(self, i):
         if self.slot[i]:
-            return ["LOADD %d" % i]
+            return ["LOADD %d" % (self.base + i)]
         return [const_line(self.const_val[i])]
+
+
+
+
+def build_tape(programs):
+    """Put every function of the program into one tape.
+
+    Each function keeps its own blocks, in the order they were laid out,
+    and its own slots. A call says which function it is going to.
+    """
+    groups = [prog.prepare() for prog in programs]
+
+    # where each block lands in the tape
+    starts = {}
+    entries = {}
+    total = 0
+    for prog, (order, prepared) in zip(programs, groups):
+        start = {}
+        for b, lines in prepared:
+            start[b.id] = total + 2        # line 1 is the SLOTS header
+            total += len(lines)
+        starts[prog.index] = start
+        entries[prog.index] = start[0]    # the first block is the way in
+
+    out = []
+    for prog, (order, prepared) in zip(programs, groups):
+        start = starts[prog.index]
+
+        def patch(m, start=start):
+            return str(start[int(m.group(1))])
+
+        def patch_call(m, entries=entries):
+            return str(entries[int(m.group(1))])
+
+        for b, lines in prepared:
+            for ln in lines:
+                ln = re.sub(r"@p(\d+)", patch_call, ln)
+                out.append(re.sub(r"@(\d+)", patch, ln))
+
+    head = "SLOTS %d" % sum(p.nvars for p in programs)
+    text = head + "\n" + "\n".join(out) + "\n"
+    return text, [g[0] for g in groups], out
 
 
 # Instructions that write a slot and can carry a jump with them. A loop
@@ -984,23 +1078,47 @@ def const_line(v):
     return "C n"
 
 
-def load_target(path, func_name):
+def load_namespace(path):
     """Load the target module without running its top-level code."""
     with open(path, "r", encoding="utf-8-sig") as f:
         source = f.read()
     ns = {"__name__": "__recorded_target__", "__file__": path}
     exec(compile(source, path, "exec"), ns)
+    return ns
+
+
+def load_target(path, func_name):
+    ns = load_namespace(path)
     if func_name not in ns:
         raise SystemExit("no function %r in %s" % (func_name, path))
     return ns[func_name]
 
 
-def run_once(func, samples):
-    """Run the program once, to see which parts of it are really used."""
+def find_calls(code):
+    """The names a function looks up in the module.
+
+    One of them may be another function of the same file, and then that
+    one has to go into the tape as well.
+    """
+    names = []
+    for ins in dis.get_instructions(code, show_caches=False):
+        if ins.opname == "LOAD_GLOBAL":
+            names.append(ins.argval)
+    return names
+
+
+def run_once(funcs, samples):
+    """Run the program once, to see which parts of it are really used.
+
+    Every function of the file is watched, and what ran is kept apart per
+    function: two functions can have an instruction at the same place.
+    """
+    if not isinstance(funcs, (list, tuple)):
+        funcs = [funcs]
     feed = InputFeed(samples)
     real_input = builtins.input
     builtins.input = lambda prompt="": feed.take(prompt).lstrip("\ufeff")
-    executed = set()
+    executed = {}
     note = ""
     mon = sys.monitoring
     tool = 2
@@ -1010,19 +1128,21 @@ def run_once(func, samples):
         tool = None
 
     def on_instr(codeobj, offset):
-        executed.add(offset)
+        executed.setdefault(codeobj, set()).add(offset)
 
     if tool is not None:
         mon.register_callback(tool, mon.events.INSTRUCTION, on_instr)
-        mon.set_local_events(tool, func.__code__, mon.events.INSTRUCTION)
+        for f in funcs:
+            mon.set_local_events(tool, f.__code__, mon.events.INSTRUCTION)
     try:
         with contextlib.redirect_stdout(io.StringIO()):
-            func()
+            funcs[0]()
     except Exception as e:                       # noqa: BLE001
         note = "%s: %s" % (type(e).__name__, e)
     finally:
         if tool is not None:
-            mon.set_local_events(tool, func.__code__, 0)
+            for f in funcs:
+                mon.set_local_events(tool, f.__code__, 0)
         builtins.input = real_input
     return executed, note
 
@@ -1042,18 +1162,53 @@ def main():
     with open(args.inputs, "r", encoding="utf-8-sig") as f:
         samples = json.load(f)
 
-    func = load_target(args.target, args.func)
-    code = func.__code__
+    ns = load_namespace(args.target)
+    if args.func not in ns:
+        raise SystemExit("no function %r in %s" % (args.func, args.target))
+    func = ns[args.func]
 
-    executed = set()
+    # the function that was asked for, and every function of the file that
+    # it calls
+    registry = {}
+
+    def register(name, code):
+        info = FunctionInfo(name, code, len(registry))
+        registry[name] = info
+        return info
+
+    register(args.func, func.__code__)
+    todo = [args.func]
+    while todo:
+        name = todo.pop()
+        for other in find_calls(registry[name].code):
+            if other in registry:
+                continue
+            val = ns.get(other)
+            if callable(val) and hasattr(val, "__code__"):
+                register(other, val.__code__)
+                todo.append(other)
+
+    # every function gets a stretch of slots of its own
+    base = 0
+    for info in registry.values():
+        info.base = base
+        base += len(info.code.co_varnames)
+
+    executed = {}
     note = ""
     if not args.no_run:
-        executed, note = run_once(func, samples)
+        executed, note = run_once([ns[n] for n in registry], samples)
 
     try:
-        prog = Program(code, getattr(func, "__globals__", {}))
-        prog.executed = executed
-        text, order, ops = prog.build()
+        programs = []
+        for info in registry.values():
+            prog = Program(info.code,
+                           getattr(ns[info.name], "__globals__", ns),
+                           registry, base=info.base, name=info.name,
+                           index=info.index, entry=(info.name == args.func))
+            prog.executed = executed.get(info.code, set())
+            programs.append(prog)
+        text, order, ops = build_tape(programs)
     except RecorderError as e:
         sys.stderr.write("[recorder] %s\n" % e)
         raise SystemExit(1)
@@ -1064,8 +1219,9 @@ def main():
     holes = sum(1 for ln in ops if ln.split(" ")[0] == "INPUT")
     jumps = sum(1 for ln in ops if ln.split(" ")[0] in ("JMP", "JMPF", "JMPT"))
     msg = ("[recorder] %d ops, %d holes, %d jumps, %d blocks, "
-           "slots=%s" % (len(ops), holes, jumps, len(order),
-                         sorted(i for i in range(prog.nvars) if prog.slot[i])))
+           "%d functions, %d slots"
+           % (len(ops), holes, jumps, sum(len(o) for o in order),
+              len(programs), sum(p.nvars for p in programs)))
     if note:
         msg += "\n[recorder] the sample run stopped early (%s)" % note
     sys.stderr.write(msg + "\n")
