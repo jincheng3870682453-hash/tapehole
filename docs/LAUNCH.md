@@ -19,7 +19,7 @@ Show HN: tapehole – Turn a running Python program into a standalone native exe
 ```
 
 ```
-Show HN: tapehole – Record Python at runtime, replay it as a 200 KB native binary with type-checked inputs
+Show HN: tapehole – Record Python at runtime, replay it as a 208 KB native binary with type-checked inputs
 ```
 
 ### Body
@@ -37,7 +37,7 @@ That recording is embedded into a small Rust engine. The result is one binary
 that carries its program inside itself:
 
   * no source code needed (only the ability to run it once)
-  * no Python runtime bundled (the binary is ~200 KB; the strings "python",
+  * no Python runtime bundled (the binary is ~208 KB; the strings "python",
     "PYTHONHOME" and "libpython" do not appear in it)
   * it still asks for input, exactly where the original did
   * it type-checks what was typed before letting the program continue
@@ -64,17 +64,20 @@ included. CI checks that on Windows, Linux and macOS.
 
 Existing tools do part of this. PyInstaller and Nuitka ship Python as an
 executable but need the source and bundle the whole interpreter. torch.jit.trace
-has the same property this has: control flow gets frozen at recording time.
-Partial evaluation (Ershov 1971, Futamura 1971) is the theory this sits on.
+bakes in the control flow it saw; this one keeps the jumps, so a loop in the
+recording still runs as many times as the answer asks for. Partial evaluation
+(Ershov 1971, Futamura 1971) is the theory this sits on.
 
 As far as we could find, nobody does all of it at once: no source, no runtime,
 input points left open, and a type check at the boundary. The pieces all exist;
 the combination is what is new.
 
-Known limitation, stated up front: control flow is frozen. If the input decides
-how many times a loop runs, a different input gives a wrong answer. The tape is
-currently a flat list of instructions, so fixing that means giving it a real
-jump structure. That is the next piece of work.
+Known limitation, stated up front: the language coverage is small. Arithmetic,
+comparisons, print, input, int(), float(), local variables, while loops and
+if/else work. for loops, function calls, lists and dictionaries do not yet —
+the recorder stops with a clear error rather than producing something wrong.
+The jump structure is in the tape, so the number of times a loop runs follows
+the answer, and the tape does not grow when the loop runs longer.
 
 Source and instructions: https://github.com/jincheng3870682453-hash/tapehole
 ```
@@ -120,7 +123,7 @@ instead of storing the answer. Anything derived from that answer lives in a
 numbered slot, so the same recording still works when the human types something
 different. The recording is then embedded in a small Rust engine.
 
-The result is one ~200 KB binary with no Python runtime inside (the strings
+The result is one ~208 KB binary with no Python runtime inside (the strings
 "python", "PYTHONHOME" and "libpython" do not appear in it), which still asks
 for input where the original did, and which type-checks the input before
 continuing:
@@ -144,9 +147,11 @@ continuing:
 Output is byte-identical to the original program, line endings included. CI
 covers Windows, Linux and macOS.
 
-Biggest limitation right now: control flow is frozen at recording time, so if
-the input controls how many times a loop runs, a different input gives a wrong
-answer. Fixing that means giving the tape a real jump structure.
+The jump structure is in the tape: how many times a loop runs and which branch
+an if takes follow the answer, and the tape does not get bigger when the loop
+runs longer. What is missing is language coverage — for loops, function calls
+and lists are not there yet, and the recorder stops with a clear error instead
+of quietly producing something wrong.
 
 This is a first release and the Rust engine is still small. I would especially
 like to hear what people would actually want to record this way — that is the
@@ -160,14 +165,15 @@ Repo: https://github.com/jincheng3870682453-hash/tapehole
 Same body, but open with the Rust side:
 
 ```text
-The engine is about 250 lines of dependency-free Rust. It executes a plain-text
-tape of instructions, and at the INPUT instruction it reads a line while at
-TOINT / TOFLOAT it parses the value in native code and exits with code 2 if it
-does not fit the type.
+The engine is about 600 lines of dependency-free Rust. It executes a plain-text
+tape of instructions with a program counter, so a jump in the tape is a jump in
+the program rather than a loop written out again and again. At the INPUT
+instruction it reads a line, while at TOINT / TOFLOAT it parses the value in
+native code and exits with code 2 if it does not fit the type.
 
 The recording is embedded into the binary with include_str! and a build.rs, so
 the produced executable needs nothing beside it. cargo test covers the
-arithmetic, the comparisons and the type checks.
+arithmetic, the comparisons, the jumps and the type checks.
 ```
 
 ---
@@ -177,7 +183,7 @@ arithmetic, the comparisons and the type checks.
 ```text
 tapehole: turn a running Python program into a standalone native executable.
 
-No source needed, no Python runtime bundled (~200 KB), and the input points
+No source needed, no Python runtime bundled (~208 KB), and the input points
 stay open with a native type check in front of them.
 
 https://github.com/jincheng3870682453-hash/tapehole
@@ -191,9 +197,10 @@ https://github.com/jincheng3870682453-hash/tapehole
 tapehole records a running Python program and replays it as a standalone
 native executable. The recording keeps the places where a human types as open
 holes, and the values derived from them as slots, so one executable handles
-different input. A Rust engine sits at each hole, validates the type, and
-blocks bad input before the program continues. No source code and no Python
-runtime are needed.
+different input — including how many times a loop runs and which branch an if
+takes. A Rust engine sits at each hole, validates the type, and blocks bad
+input before the program continues. No source code and no Python runtime are
+needed.
 ```
 
 ---

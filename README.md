@@ -223,13 +223,14 @@ Numbers taken from this repository's own CI run:
 
 | | |
 |---|---|
-| Executable size | **under 200 KB** |
+| Executable size | **about 208 KB** |
 | `python` / `PYTHONHOME` / `libpython` in the binary | **0 occurrences** |
 | Output vs. the original program | **byte-identical** (line endings and UTF-8 included) |
 | Runs with `PATH` reduced to `C:\Windows\System32` | **yes** |
 | Runs from an unrelated working directory | **yes** |
 | Bad input | blocked, exit code `2` |
 | Loop count and branch follow the answer | **yes** |
+| Tape size when the loop runs longer | **stays the same** |
 
 The line endings follow the platform, exactly like Python's own `print`: CRLF on
 Windows, LF on Linux and macOS. That is why the executable is byte-identical to

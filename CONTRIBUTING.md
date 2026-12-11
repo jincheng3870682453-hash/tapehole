@@ -32,8 +32,8 @@ against Python. It is the same check CI runs.
 These are the things most likely to come up. They are listed in the README
 too:
 
-- Control flow is frozen at recording time (see limitation 1 in the README).
-  Fixing this means giving the tape a real jump structure.
+- The language coverage is small (see limitation 1 in the README). `for`
+  loops, function calls and lists are not in the tape yet.
 - Only a single function is recorded.
 - Lists, dictionaries, function calls and `for` loops are not supported yet.
 
