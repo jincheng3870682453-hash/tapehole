@@ -8,6 +8,24 @@ change what the input holes accept, and what to do next.
 ## 1. Turn a program into an executable
 
 ```bash
+python -m tapehole build my_tool.py
+```
+
+That is the whole thing. The sample values for the recording run are expected
+next to the program, in `my_tool.inputs.json`. If you keep them somewhere
+else, pass `--inputs`.
+
+The result is `dist/tapehole` (`dist/tapehole.exe` on Windows). It carries
+the recording inside itself and needs nothing beside it.
+
+```bash
+cd dist
+./tapehole
+```
+
+The older form still works and takes more arguments:
+
+```bash
 python scripts/build.py --target my_tool.py --inputs my_tool.inputs.json
 ```
 
@@ -16,12 +34,11 @@ python scripts/build.py --target my_tool.py --inputs my_tool.inputs.json
 - `--inputs` — a JSON list of the sample values used for the recording run,
   one per `input()` call, in order.
 
-The result is `dist/tapehole` (`dist/tapehole.exe` on Windows). It carries
-the recording inside itself and needs nothing beside it.
+Two more things the command line can do:
 
 ```bash
-cd dist
-./tapehole
+python -m tapehole run my_tool.py       # record it and run it here
+python -m tapehole analyze my_tool.py   # show what was thrown away
 ```
 
 ---

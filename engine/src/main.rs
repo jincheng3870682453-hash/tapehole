@@ -201,6 +201,10 @@ enum Op {
     ConstOp(Arith, usize, usize, i64),
     /// push slot[a] <cmp> slot[b]
     Cmp2(Cmp, usize, usize),
+    /// push slot[a] <op> slot[b]
+    Op2(Arith, usize, usize),
+    /// push slot[a] <op> a whole number
+    Op1c(Arith, usize, i64),
     Unrec(String),
     Ret,
 }
@@ -445,6 +449,24 @@ fn parse_tape(text: &str) -> Result<Vec<Op>, String> {
                 let x = number(p.next().unwrap_or(""), "slot")?;
                 let y = number(p.next().unwrap_or(""), "slot")?;
                 Op::Cmp2(c, x, y)
+            }
+            "OP2" => {
+                let mut p = arg.split_whitespace();
+                let a = Arith::parse(p.next().unwrap_or(""))?;
+                let x = number(p.next().unwrap_or(""), "slot")?;
+                let y = number(p.next().unwrap_or(""), "slot")?;
+                Op::Op2(a, x, y)
+            }
+            "OP1C" => {
+                let mut p = arg.split_whitespace();
+                let a = Arith::parse(p.next().unwrap_or(""))?;
+                let x = number(p.next().unwrap_or(""), "slot")?;
+                let k = p
+                    .next()
+                    .unwrap_or("")
+                    .parse::<i64>()
+                    .map_err(|_| "expected a whole number".to_string())?;
+                Op::Op1c(a, x, k)
             }
             "UNREC" => Op::Unrec(arg.clone()),
             "RET" => Op::Ret,
@@ -837,6 +859,23 @@ fn main() {
                 let yv = slots.get(*y).cloned().unwrap_or(Value::N);
                 stack.push(Value::B(c.test(&xv, &yv)));
             }
+            Op::Op2(a, x, y) => {
+                let xv = slots.get(*x).cloned().unwrap_or(Value::N);
+                let yv = slots.get(*y).cloned().unwrap_or(Value::N);
+                if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && to_f(&yv) == 0.0 {
+                    eprintln!("[engine] division by zero");
+                    std::process::exit(2);
+                }
+                stack.push(a.apply(&xv, &yv));
+            }
+            Op::Op1c(a, x, k) => {
+                let xv = slots.get(*x).cloned().unwrap_or(Value::N);
+                if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && *k == 0 {
+                    eprintln!("[engine] division by zero");
+                    std::process::exit(2);
+                }
+                stack.push(a.apply(&xv, &Value::I(*k)));
+            }
             Op::Jmp(target) => {
                 pc = *target;
                 continue;
@@ -1065,6 +1104,14 @@ mod tests {
         assert!(matches!(prog[1], Op::SlotOp(Arith::Add, 1, 1, 2)));
         assert!(matches!(prog[2], Op::ConstOp(Arith::Add, 2, 2, 1)));
         assert!(matches!(prog[3], Op::Cmp2(Cmp::Lt, 2, 0)));
+    }
+
+    #[test]
+    fn a_fused_expression_is_parsed() {
+        let tape = "SLOTS 2\nOP2 + 1 2\nOP1C + 1 5\nRET\n";
+        let prog = parse_tape(tape).unwrap();
+        assert!(matches!(prog[1], Op::Op2(Arith::Add, 1, 2)));
+        assert!(matches!(prog[2], Op::Op1c(Arith::Add, 1, 5)));
     }
 
     #[test]

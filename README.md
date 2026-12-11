@@ -85,17 +85,48 @@ Needs Python 3.12+ and a Rust toolchain.
 git clone https://github.com/jincheng3870682453-hash/tapehole
 cd tapehole
 
-python scripts/build.py --target examples/demo.py --inputs examples/demo.inputs.json
-./dist/tapehole            # Windows: dist\tapehole.exe
+python -m tapehole build examples/demo.py      # build the executable
+python -m tapehole run examples/demo.py        # record it and run it here
+./dist/tapehole                                # Windows: dist\tapehole.exe
 ```
 
-The inputs file holds the sample values used for the recording run:
+The sample values for the recording run go next to the program, in
+`demo.inputs.json` for `demo.py`:
 
 ```json
 ["bob", "3", "1.5"]
 ```
 
-It does not limit what the finished executable accepts.
+They do not limit what the finished executable accepts. Put them somewhere
+else and pass `--inputs` if you prefer.
+
+## What gets thrown away
+
+The recorder reads the bytecode and writes down only the instructions that do
+something. `analyze` shows the difference:
+
+```
+$ python -m tapehole analyze examples/demo.py
+demo.py  (run)
+
+  the program is 262 bytes of bytecode
+    67 instructions
+    128 bytes of inline cache the interpreter never looks at
+
+  the recording ran 67 of them, 148 times over
+    66 did something
+    1 did nothing at all   (RESUME 1)
+
+  the tape that comes out is 52 instructions
+  129 bytes and instructions were thrown away on the way
+```
+
+Instructions that do nothing at all, such as `RESUME`, are there for the
+interpreter and never reach the tape. The inline cache that sits between the
+instructions is dropped with them.
+
+A branch that never ran stays in the tape, because a different answer may take
+it.
 
 ## Inside
 

@@ -85,17 +85,43 @@ print("out =", total)
 git clone https://github.com/jincheng3870682453-hash/tapehole
 cd tapehole
 
-python scripts/build.py --target examples/demo.py --inputs examples/demo.inputs.json
-./dist/tapehole            # Windows: dist\tapehole.exe
+python -m tapehole build examples/demo.py      # 编译出 exe
+python -m tapehole run examples/demo.py        # 录一遍，就地跑起来
+./dist/tapehole                                # Windows: dist\tapehole.exe
 ```
 
-inputs 文件里放的是录制那一次用的样例值：
+录制那一次用的样例值放在程序旁边，`demo.py` 就配 `demo.inputs.json`：
 
 ```json
 ["bob", "3", "1.5"]
 ```
 
-它不限制做出来的 exe 能接受什么。
+它不限制做出来的 exe 能接受什么。样例值放别处的话，传 `--inputs`。
+
+## 扔掉了什么
+
+录制器读字节码，只把真干活的指令写下来。`analyze` 能看出差多少：
+
+```
+$ python -m tapehole analyze examples/demo.py
+demo.py  (run)
+
+  the program is 262 bytes of bytecode
+    67 instructions
+    128 bytes of inline cache the interpreter never looks at
+
+  the recording ran 67 of them, 148 times over
+    66 did something
+    1 did nothing at all   (RESUME 1)
+
+  the tape that comes out is 52 instructions
+  129 bytes and instructions were thrown away on the way
+```
+
+`RESUME` 这种毛都不干的指令是给解释器用的，进不了 tape；夹在指令中间的
+inline cache 也一起扔了。
+
+没走过的分支会留在 tape 里——换个答案可能就走到那儿了。
 
 ## 里面是什么
 

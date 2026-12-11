@@ -726,6 +726,24 @@ def peephole(lines):
                 lines[i + 1].split()[1]))
             i += 3
             continue
+        # slot <op> slot, the result left on the stack
+        if (i + 2 < n and ln.startswith("LOADD ")
+                and lines[i + 1].startswith("LOADD ")
+                and lines[i + 2].startswith("OP ")):
+            out.append("OP2 %s %s %s" % (
+                lines[i + 2].split()[1], ln.split()[1],
+                lines[i + 1].split()[1]))
+            i += 3
+            continue
+        # slot <op> a whole number, the result left on the stack
+        if (i + 2 < n and ln.startswith("LOADD ")
+                and lines[i + 1].startswith("C i ")
+                and lines[i + 2].startswith("OP ")):
+            out.append("OP1C %s %s %s" % (
+                lines[i + 2].split()[1], ln.split()[1],
+                lines[i + 1].split()[2]))
+            i += 3
+            continue
         out.append(ln)
         i += 1
     return out

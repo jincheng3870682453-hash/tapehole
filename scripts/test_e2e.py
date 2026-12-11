@@ -183,6 +183,19 @@ def main():
             shown = eo.decode("utf-8", "replace").strip().replace("\n", " | ")
             print("    ok   %s -> %s" % (label, shown))
 
+    print("checking the command line")
+    proc = sh([sys.executable, "-m", "tapehole", "analyze",
+               os.path.join(ROOT, "examples", "demo.py")], cwd=ROOT)
+    report = proc.stdout.decode("utf-8", "replace")
+    if proc.returncode != 0:
+        failures.append("tapehole analyze failed")
+        print("    FAIL analyze")
+    elif "the tape that comes out is" not in report:
+        failures.append("tapehole analyze did not report: %r" % report)
+        print("    FAIL analyze said nothing useful")
+    else:
+        print("    ok   analyze reports what was thrown away")
+
     print("checking that the executable carries no interpreter runtime")
     for name in (exe, bexe, fexe):
         with open(name, "rb") as f:
