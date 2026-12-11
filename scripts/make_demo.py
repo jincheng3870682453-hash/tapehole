@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Make the pictures that go with the project.
+
+The session that is shown is a real one: the numbers come from running the
+recorder and the finished executable. The frames are drawn with ffmpeg, so
+the same text is used for the still and for the video.
+
+Usage:
+    python scripts/make_demo.py
+"""
+import os
+import shutil
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT = os.path.join(ROOT, "docs", "media")
+TEXT = os.path.join(ROOT, "docs", "media", "text")
+
+WIDTH = 1280
+HEIGHT = 720
+FPS = 15
+
+FONT = r"C:\Windows\Fonts\consola.ttf"
+
+# The session, as it really happened. The colour says what the line is.
+CMD = "0x8AE7F0"
+OUT_C = "0x9AA7B8"
+DIM = "0x64748B"
+OK = "0x7EE787"
+ERR = "0xF472B6"
+
+LINES = [
+    ("$ python -m tapehole build examples/demo.py", CMD),
+    ("1/3 recording examples/demo.py", OUT_C),
+    ("[recorder] 35 instructions, 3 holes, 1 jump, 7 blocks, "
+     "1 function, 5 slots", DIM),
+    ("2/3 compiling the native engine", OUT_C),
+    ("3/3 done", OUT_C),
+    ("    tapehole.exe  (254 KB)", OK),
+    ("$ ./tapehole.exe", CMD),
+    ("name = zoe", OUT_C),
+    ("n = 6", OUT_C),
+    ("rate = 2.5", OUT_C),
+    ("hello zoe", OK),
+    ("total = 30.0", OK),
+    ("$ ./tapehole.exe", CMD),
+    ("name = zoe", OUT_C),
+    ("n = 6", OUT_C),
+    ("rate = abc", OUT_C),
+    ('[interceptor] not a valid decimal number: "abc" '
+     '(this hole wants a float)', ERR),
+    ("[interceptor] blocked here, the program did not continue", ERR),
+]
+
+# When each line turns up, in frames.
+TIMING = [0, 8, 16, 30, 40, 46, 58, 66, 78, 88, 98, 108, 120, 132, 142, 152,
+          168, 176]
+HOLD = 40
+
+
+def have_ffmpeg():
+    return shutil.which("ffmpeg") is not None
+
+
+def esc(path):
+    """Make a path safe to sit inside an ffmpeg filter option.
+
+    A colon ends an option, and a Windows path starts with one, so the
+    colon has to be escaped and the whole thing wrapped in quotes.
+    """
+    text = path.replace("\\", "/")
+    text = text.replace(":", "\\:")
+    return "'" + text + "'"
+
+
+def write_text_files():
+    if os.path.isdir(TEXT):
+        shutil.rmtree(TEXT)
+    os.makedirs(TEXT)
+    for n, (line, _) in enumerate(LINES):
+        with open(os.path.join(TEXT, "line%02d.txt" % n), "w",
+                  encoding="utf-8") as f:
+            f.write(line)
+
+
+def filters(reveal=True):
+    """The filter chain: a background, a window, and the lines of text.
+
+    With reveal on, every line shows up at its own moment, which is what
+    the video needs. The still wants them all at once.
+    """
+    parts = [
+        "drawbox=x=56:y=60:w=1168:h=640:color=0x05080F:t=fill",
+        "drawbox=x=56:y=60:w=1168:h=44:color=0x121A2B:t=fill",
+        "drawbox=x=84:y=76:w=13:h=13:color=0xF472B6:t=fill",
+        "drawbox=x=109:y=76:w=13:h=13:color=0xF5C451:t=fill",
+        "drawbox=x=134:y=76:w=13:h=13:color=0x4D6BFE:t=fill",
+        "drawtext=fontfile=%s:text='tapehole':x=168:y=68:fontsize=20:"
+        "fontcolor=0x64748B" % esc(FONT),
+    ]
+    for n, (_, colour) in enumerate(LINES):
+        y = 126 + n * 28
+        when = ""
+        if reveal:
+            when = ":enable='gte(n\\,%d)'" % TIMING[n]
+        parts.append(
+            "drawtext=fontfile=%s:textfile=%s:"
+            "x=90:y=%d:fontsize=21:fontcolor=%s%s"
+            % (esc(FONT), esc(os.path.join(TEXT, "line%02d.txt" % n)),
+               y, colour, when))
+    return ",".join(parts)
+
+
+def run(args):
+    proc = subprocess.run(args, cwd=ROOT, capture_output=True, text=True)
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stderr[-2000:])
+        raise SystemExit("ffmpeg failed")
+
+
+def main():
+    if not have_ffmpeg():
+        raise SystemExit("ffmpeg is needed to make the pictures")
+    if not os.path.exists(FONT):
+        raise SystemExit("%s is needed to make the pictures" % FONT)
+    os.makedirs(OUT, exist_ok=True)
+    write_text_files()
+
+    total = TIMING[-1] + HOLD
+    seconds = total / FPS + 1
+
+    # the still
+    run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+         "-f", "lavfi", "-i",
+         "gradients=s=%dx%d:c0=0x0B1220:c1=0x182236:d=1" % (WIDTH, HEIGHT),
+         "-vf", filters(reveal=False), "-frames:v", "1",
+         os.path.join(OUT, "demo.png")])
+
+    # the video
+    run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+         "-f", "lavfi", "-i",
+         "gradients=s=%dx%d:c0=0x0B1220:c1=0x182236:d=%g:r=%d"
+         % (WIDTH, HEIGHT, seconds, FPS),
+         "-vf", filters(reveal=True), "-frames:v", str(total),
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "22",
+         os.path.join(OUT, "demo.mp4")])
+
+    # and a small one for the places that like a picture
+    run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+         "-i", os.path.join(OUT, "demo.mp4"),
+         "-vf", "fps=12,scale=720:-1:flags=lanczos,split[a][b];"
+                "[a]palettegen=max_colors=128[p];[b][p]paletteuse=dither=bayer",
+         os.path.join(OUT, "demo.gif")])
+
+    for name in ("demo.png", "demo.mp4", "demo.gif"):
+        path = os.path.join(OUT, name)
+        print("%-10s %6d KB" % (name, os.path.getsize(path) // 1024))
+
+
+if __name__ == "__main__":
+    main()

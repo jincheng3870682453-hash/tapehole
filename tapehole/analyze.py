@@ -18,6 +18,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import recorder            # noqa: E402
+import style               # noqa: E402
 
 # Instructions that do nothing at all. They are there for the interpreter,
 # not for the program.
@@ -106,36 +107,34 @@ def analyze(target, func_name, samples):
 
 
 def report(path, func_name, info):
-    out = []
-    out.append("%s  (%s)" % (os.path.basename(path), func_name))
-    out.append("")
-    out.append("  the program is %d bytes of bytecode" % info["bytes"])
-    out.append("    %d instructions" % info["real"])
-    out.append("    %d bytes of inline cache the interpreter never looks at"
-               % info["cache"])
-    out.append("")
-    out.append("  the recording ran %d of them, %d times over"
-               % (info["reached"], info["ran_times"]))
-    out.append("    %d did something" % info["did_something"])
+    style.heading("%s  (%s)" % (os.path.basename(path), func_name))
+    print()
+    print("  the program is %d bytes of bytecode" % info["bytes"])
+    style.under("%d instructions" % info["real"])
+    style.under("%d bytes of inline cache the interpreter never looks at"
+                % info["cache"])
+    print()
+    print("  the recording ran %d of them, %d times over"
+          % (info["reached"], info["ran_times"]))
+    style.under("%d did something" % info["did_something"])
     if info["did_nothing"]:
         detail = ", ".join("%s %d" % (k, v)
                            for k, v in sorted(info["did_nothing"].items()))
-        out.append("    %d did nothing at all   (%s)"
-                   % (sum(info["did_nothing"].values()), detail))
+        style.under("%d did nothing at all   (%s)"
+                    % (sum(info["did_nothing"].values()), detail))
     if info["never"]:
-        out.append("    %d were never reached, and they stay in the tape:"
-                   % len(info["never"]))
-        out.append("      a different answer may take them")
-    out.append("")
-    out.append("  the tape that comes out is %d instructions" % info["tape_ops"])
+        style.under("%d were never reached, and they stay in the tape:"
+                    % len(info["never"]))
+        style.under("a different answer may take them")
+    print()
+    print("  the tape that comes out is %d instructions" % info["tape_ops"])
     dropped = sum(info["did_nothing"].values()) + info["cache"]
     if dropped:
-        out.append("  %d bytes and instructions were thrown away on the way"
-                   % dropped)
+        style.under("%d bytes and instructions were thrown away on the way"
+                    % dropped)
     if info["note"]:
-        out.append("")
-        out.append("  note: %s" % info["note"])
-    return "\n".join(out)
+        print()
+        style.under("note: %s" % info["note"])
 
 
 def main():
@@ -149,7 +148,7 @@ def main():
         samples = json.load(f)
 
     info = analyze(os.path.abspath(args.target), args.func, samples)
-    print(report(args.target, args.func, info))
+    report(args.target, args.func, info)
 
 
 if __name__ == "__main__":

@@ -1218,12 +1218,16 @@ def main():
 
     holes = sum(1 for ln in ops if ln.split(" ")[0] == "INPUT")
     jumps = sum(1 for ln in ops if ln.split(" ")[0] in ("JMP", "JMPF", "JMPT"))
-    msg = ("[recorder] %d instructions, %d hole%s, %d jumps, "
-           "%d blocks, %d function%s, %d slots"
-           % (len(ops), holes, "" if holes == 1 else "s", jumps,
-              sum(len(o) for o in order), len(programs),
-              "" if len(programs) == 1 else "s",
-              sum(p.nvars for p in programs)))
+    def count(n, word):
+        return "%d %s%s" % (n, word, "" if n == 1 else "s")
+
+    msg = ("[recorder] %s, %s, %s, %s, %s, %s"
+           % (count(len(ops), "instruction"),
+              count(holes, "hole"),
+              count(jumps, "jump"),
+              count(sum(len(o) for o in order), "block"),
+              count(len(programs), "function"),
+              count(sum(p.nvars for p in programs), "slot")))
     if note:
         msg += "\n[recorder] the sample run stopped early (%s)" % note
     sys.stderr.write(msg + "\n")

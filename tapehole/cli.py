@@ -13,6 +13,9 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENGINE = os.path.join(ROOT, "engine")
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import style               # noqa: E402
+
 
 def inputs_for(target, given):
     """The sample values for the recording run."""
@@ -58,7 +61,8 @@ def cmd_run(args):
     if sys.platform == "win32":
         built += ".exe"
     if not os.path.exists(built):
-        print("the engine is not built yet; run: cargo build --release in engine/")
+        style.bad("the engine is not built yet")
+        style.under("run: cargo build --release in engine/")
         return 1
     return subprocess.call([built, tape])
 
@@ -66,7 +70,13 @@ def cmd_run(args):
 def main(argv=None):
     ap = argparse.ArgumentParser(
         prog="tapehole",
-        description="turn a Python program into a standalone executable")
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="Turn a Python program into a standalone executable.",
+        epilog=(
+            "The sample values for the recording run go in a file next to\n"
+            "the program, named after it: demo.py needs demo.inputs.json.\n"
+            "They do not limit what the finished executable accepts.\n"
+        ))
     sub = ap.add_subparsers(dest="what")
 
     for name, fn, helptext in [
