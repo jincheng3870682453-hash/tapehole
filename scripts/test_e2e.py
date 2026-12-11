@@ -11,6 +11,7 @@ The point of this test is the promise tapehole makes:
 import os
 import subprocess
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -182,6 +183,46 @@ def main():
         else:
             shown = eo.decode("utf-8", "replace").strip().replace("\n", " | ")
             print("    ok   %s -> %s" % (label, shown))
+
+    print("checking a program with a lot of constants")
+    # A program with more than 255 different constants needs the
+    # EXTENDED_ARG instruction. The recorder has to see past it, or the
+    # program cannot be recorded at all.
+    work = tempfile.mkdtemp(prefix="tapehole-e2e-")
+    big = os.path.join(work, "big.py")
+    nothing = os.path.join(work, "nothing.json")
+    with open(nothing, "w", encoding="utf-8") as f:
+        f.write("[]")
+    lines = ["def run():", "    total = 0"]
+    for i in range(300):
+        lines.append("    total = total + %d" % (i + 1))
+    lines.append('    print("total =", total)')
+    lines.append("    return total")
+    lines.append("")
+    lines.append('if __name__ == "__main__":')
+    lines.append("    run()")
+    with open(big, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+    proc = sh([sys.executable, os.path.join(ROOT, "scripts", "build.py"),
+               "--target", big,
+               "--inputs", nothing,
+               "--out", os.path.join(ROOT, "dist", "tapehole_bigconsts")],
+              cwd=ROOT)
+    if proc.returncode != 0:
+        failures.append("a program with 300 constants could not be recorded")
+        print("    FAIL 300 constants could not be recorded")
+    else:
+        bigexe = os.path.join(ROOT, "dist", "tapehole_bigconsts")
+        if sys.platform == "win32":
+            bigexe += ".exe"
+        ec, eo, _ = run_exe(bigexe, "", ROOT)
+        pc, po, _ = run_python(big, "", ROOT)
+        if ec != pc or eo != po:
+            failures.append("300 constants: exe=%r py=%r" % (eo, po))
+            print("    FAIL 300 constants gave a different answer")
+        else:
+            print("    ok   300 constants -> %s"
+                  % eo.decode("utf-8", "replace").strip())
 
     print("checking the command line")
     proc = sh([sys.executable, "-m", "tapehole", "analyze",

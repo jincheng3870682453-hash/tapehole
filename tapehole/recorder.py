@@ -92,7 +92,7 @@ UNCOND_JUMPS = ("JUMP_FORWARD", "JUMP_BACKWARD", "JUMP_ABSOLUTE",
                 "JUMP_BACKWARD_NO_INTERRUPT")
 LOOP_JUMPS = ("FOR_ITER",)
 NO_STACK = ("RESUME", "NOP", "PRECALL", "COPY_FREE_VARS", "CACHE",
-            "MAKE_CELL", "END_FOR")
+            "MAKE_CELL", "END_FOR", "EXTENDED_ARG")
 LOAD_FAST_OPS = ("LOAD_FAST", "LOAD_FAST_CHECK")
 KNOWN_GLOBALS = ("print", "input", "int", "float", "range")
 
@@ -405,7 +405,8 @@ class Program:
                 if stack:
                     stack.pop()
             elif op in ("RESUME", "NOP", "PRECALL", "COPY_FREE_VARS",
-                       "CACHE", "MAKE_CELL", "RETURN_CONST") or is_uncond(op):
+                       "CACHE", "MAKE_CELL", "RETURN_CONST",
+                       "EXTENDED_ARG") or is_uncond(op):
                 pass
             else:
                 self.unsupported.add(ins.offset)

@@ -26,6 +26,15 @@ def run(cmd, cwd=None, env=None, check=True):
     return proc
 
 
+def short_path(path):
+    """A path to show the reader. A path on another drive has no relative
+    form, so the file name is used instead."""
+    try:
+        return os.path.relpath(path, ROOT)
+    except ValueError:
+        return os.path.basename(path)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--target", required=True)
@@ -40,7 +49,7 @@ def main():
     inputs = os.path.abspath(args.inputs)
     tape = os.path.join(ROOT, "tape.txt")
 
-    print("1/3 recording %s" % os.path.relpath(target, ROOT))
+    print("1/3 recording %s" % short_path(target))
     proc = run([sys.executable,
                 os.path.join(ROOT, "tapehole", "recorder.py"),
                 "--target", target,
