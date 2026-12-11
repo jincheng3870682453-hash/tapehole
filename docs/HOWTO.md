@@ -1,0 +1,177 @@
+# How to use tapehole
+
+This is the working manual: how to record a program, how to ship it, how to
+change what the input holes accept, and what to do next.
+
+---
+
+## 1. Turn a program into an executable
+
+```bash
+python scripts/build.py --target my_tool.py --inputs my_tool.inputs.json
+```
+
+- `--target` — the Python file to record. It must have a function called
+  `run` (or name another one with `--func`).
+- `--inputs` — a JSON list of the sample values used for the recording run,
+  one per `input()` call, in order.
+
+The result is `dist/tapehole` (`dist/tapehole.exe` on Windows). It carries
+the recording inside itself and needs nothing beside it.
+
+```bash
+cd dist
+./tapehole
+```
+
+---
+
+## 2. Write the input file for the recording
+
+The inputs file is only a template for the recording. It does not limit what
+the finished executable accepts.
+
+```json
+["bob", "3", "1.5"]
+```
+
+One entry per `input()` call, in the order the program asks for them.
+
+---
+
+## 3. Change what a hole accepts, without recording again
+
+Each hole has a type. The recorder writes down the type the original program
+was going to convert to, and the engine checks it before the program continues.
+
+```bash
+./dist/tapehole --show-types
+hole 0: str
+hole 1: int
+hole 2: float
+```
+
+To change one, write a type table:
+
+```
+# types.txt
+1 float
+```
+
+And point the executable at it:
+
+```bash
+./dist/tapehole --types types.txt
+```
+
+Same binary, different type at that hole. No re-recording, no rebuild. This is
+what makes one executable usable for more than one kind of input.
+
+Types: `int`, `float`, `str`, `bool`.
+
+---
+
+## 4. What happens when the input is wrong
+
+The gate in front of the hole refuses it and the program stops with exit
+code 2. There is no traceback.
+
+```
+$ ./dist/tapehole
+name = zoe
+n = 6
+rate = abc
+[interceptor] not a valid decimal number: "abc" (this hole wants a float)
+[interceptor] blocked here, the program did not continue
+$ echo $?
+2
+```
+
+---
+
+## 5. Check everything still works
+
+```bash
+python scripts/test_e2e.py
+```
+
+That records an example program, compiles it, and checks the result against
+the original: same output byte for byte, bad input blocked, hole types
+listed, a type change taking effect without re-recording, and no interpreter
+runtime inside the binary. It is what CI runs on every push.
+
+---
+
+## 6. What the recording looks like
+
+Open `tape.txt` after a recording. It is plain text on purpose.
+
+```
+SLOTS 5
+C s 6e616d65203d20     <- "name = "
+INPUT                  <- the hole; no type means text
+STORED 0               <- what the human typed goes into slot 0
+C s 6e203d20           <- "n = "
+INPUT int              <- this hole wants an integer
+STORED 1
+...
+LOADD 2                <- read it back from the slot
+OP *
+```
+
+`LOADD` is the whole trick. The tape says "slot 1", not the number 4, so the
+same recording still works when the human types something else.
+
+---
+
+## 7. The one thing that does not work yet
+
+Control flow is frozen at recording time. A loop appears as its body repeated
+once per iteration, so if the value a human types decides how many times a
+loop runs, a different input gives a wrong answer.
+
+```python
+n = int(input("n = "))
+k = 0
+while k < n:      # recorded with n=3, the loop is unrolled three times
+    k = k + 1
+```
+
+Recorded with `n=3`, the executable still loops three times when you feed it
+`5`.
+
+This is the first thing to fix. It needs the tape to keep its jumps instead of
+unrolling them, and it would also make the tape much smaller for loops that
+run many times.
+
+---
+
+## 8. What to work on next
+
+In order of value:
+
+**1. Keep the jumps in the tape.** The recorder sees the backward jump that
+closes a loop. Instead of writing the body out again and again, write the body
+once and record where to jump back to. The engine gets a jump instruction.
+This fixes the limitation above and shrinks the tape at the same time.
+
+**2. Let the gate learn from the program.** Right now the hole type comes
+from the source code at recording time. Once the engine knows how a value is
+used — multiplied, compared, added to a string — it could check that the type
+still makes sense and say something useful when it does not.
+
+**3. Give the holes a face.** The program currently asks with plain text
+prompts. A form — labels, defaults, ranges, and the accepted type shown next
+to the field — is what makes this usable by someone who does not read code.
+That is the shape of the product: a tool that was written once and is filled
+in many times.
+
+**4. Widen what can be recorded.** Right now: arithmetic, comparisons,
+`%`, `print`, `input`, `int()`, `float()`, local variables, `while`
+loops, `if`/`else`. Missing and worth adding: `for` loops over a range,
+function calls, lists, and `bool()`. Each one unlocks a new class of
+programs that can be shipped this way.
+
+**5. Make it one command.** `tapehole build app.py -o app.exe` should do
+the record and the compile without anyone needing to know that Rust is
+involved.
