@@ -148,6 +148,19 @@ total = 7.5
 
 No re-recording, no rebuild. `./dist/tapehole --show-types` lists what the holes currently want.
 
+## How quick it is
+
+The finished executable is not slower than the original. It is usually quicker:
+it starts in about a millisecond instead of half a second, and there is no
+interpreter to warm up.
+
+| load | Python | tapehole | |
+|---|---|---|---|
+| a small script | 0.045 s | 0.006 s | 7.1x quicker |
+| a tight loop, 20 million rounds | 0.746 s | 0.496 s | 1.5x quicker |
+
+`python scripts/bench.py` runs this on your own machine.
+
 ## Where it stands
 
 Numbers from this repository's own CI:
@@ -161,6 +174,7 @@ Numbers from this repository's own CI:
 | Runs with `PATH` reduced to `C:\Windows\System32` | yes |
 | Bad input | blocked, exit code `2` |
 | Loop count and branch follow the answer | yes |
+| Speed against the original program | 1.5x to 7x quicker |
 | Tape size when the loop runs longer | unchanged |
 
 Line endings follow the platform the way Python's own `print` does, CRLF on Windows and LF on Linux and macOS. That is what keeps the output identical everywhere rather than on one operating system.

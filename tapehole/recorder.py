@@ -516,6 +516,7 @@ class Program:
                 nxt = order[n + 1] if n + 1 < len(order) else None
                 if nxt is None or nxt.id != expect.id:
                     lines.append("JMP @%d" % expect.id)
+            lines = peephole(lines)
             start[b.id] = len(ops) + 2      # line 1 is the SLOTS header
             ops.extend(lines)
 
@@ -682,6 +683,52 @@ class Program:
         if self.slot[i]:
             return ["LOADD %d" % i]
         return [const_line(self.const_val[i])]
+
+
+def peephole(lines):
+    """Fuse common sequences into single instructions.
+
+    A loop body like "total = total + k" is four instructions in the tape.
+    As one instruction it is four times less work for the engine, and the
+    engine is what decides how quick the finished program is.
+    """
+    out = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        ln = lines[i]
+        # slot = slot <op> slot
+        if (i + 3 < n and ln.startswith("LOADD ")
+                and lines[i + 1].startswith("LOADD ")
+                and lines[i + 2].startswith("OP ")
+                and lines[i + 3].startswith("STORED ")):
+            out.append("SLOTOP %s %s %s %s" % (
+                lines[i + 2].split()[1], lines[i + 3].split()[1],
+                ln.split()[1], lines[i + 1].split()[1]))
+            i += 4
+            continue
+        # slot = slot <op> a whole number
+        if (i + 3 < n and ln.startswith("LOADD ")
+                and lines[i + 1].startswith("C i ")
+                and lines[i + 2].startswith("OP ")
+                and lines[i + 3].startswith("STORED ")):
+            out.append("CONSTOP %s %s %s %s" % (
+                lines[i + 2].split()[1], lines[i + 3].split()[1],
+                ln.split()[1], lines[i + 1].split()[2]))
+            i += 4
+            continue
+        # a comparison between two slots
+        if (i + 2 < n and ln.startswith("LOADD ")
+                and lines[i + 1].startswith("LOADD ")
+                and lines[i + 2].startswith("CMP ")):
+            out.append("CMP2 %s %s %s" % (
+                lines[i + 2].split()[1], ln.split()[1],
+                lines[i + 1].split()[1]))
+            i += 3
+            continue
+        out.append(ln)
+        i += 1
+    return out
 
 
 def const_line(v):

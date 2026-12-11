@@ -8,11 +8,25 @@
 //
 // The tape is compiled into this executable, so it runs on its own: no
 // interpreter, no side-car files.
+//
+// The tape is read once and turned into a vector of instructions. Running it
+// is then a jump table and a stack, with no text handling and no allocation
+// in the loop. That is what makes the replay quicker than the original.
 
 use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::io::{self, Write};
+
+#[derive(Clone, Debug, PartialEq)]
+enum Value {
+    I(i64),
+    F(f64),
+    B(bool),
+    S(String),
+    R(RangeVal),
+    N,
+}
 
 /// A range: the numbers a for loop walks over.
 #[derive(Clone, Debug, PartialEq)]
@@ -42,16 +56,6 @@ impl RangeVal {
             None
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-enum Value {
-    I(i64),
-    F(f64),
-    B(bool),
-    S(String),
-    R(RangeVal),
-    N,
 }
 
 /// The type a hole expects. The tape records what the original program was
@@ -84,6 +88,121 @@ impl HoleType {
             HoleType::Bool => "bool",
         }
     }
+}
+
+/// The arithmetic the tape can do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Arith {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    FloorDiv,
+    Mod,
+}
+
+impl Arith {
+    fn parse(s: &str) -> Result<Arith, String> {
+        Ok(match s {
+            "+" => Arith::Add,
+            "-" => Arith::Sub,
+            "*" => Arith::Mul,
+            "/" => Arith::Div,
+            "//" => Arith::FloorDiv,
+            "%" => Arith::Mod,
+            other => return Err(format!("unknown operator {:?}", other)),
+        })
+    }
+
+    /// The result of the operation on two values.
+    fn apply(self, a: &Value, b: &Value) -> Value {
+        match (self, a, b) {
+            (Arith::Add, Value::I(x), Value::I(y)) => Value::I(x + y),
+            (Arith::Sub, Value::I(x), Value::I(y)) => Value::I(x - y),
+            (Arith::Mul, Value::I(x), Value::I(y)) => Value::I(x * y),
+            (Arith::FloorDiv, Value::I(x), Value::I(y)) => Value::I(floor_div(*x, *y)),
+            (Arith::Mod, Value::I(x), Value::I(y)) => Value::I(floor_mod(*x, *y)),
+            _ => {
+                let x = to_f(a);
+                let y = to_f(b);
+                match self {
+                    Arith::Add => Value::F(x + y),
+                    Arith::Sub => Value::F(x - y),
+                    Arith::Mul => Value::F(x * y),
+                    Arith::Div => Value::F(x / y),
+                    Arith::FloorDiv => Value::F((x / y).floor()),
+                    Arith::Mod => Value::F(x - (x / y).floor() * y),
+                }
+            }
+        }
+    }
+}
+
+/// The comparisons the tape can do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Cmp {
+    Lt,
+    Gt,
+    Le,
+    Ge,
+    Eq,
+    Ne,
+}
+
+impl Cmp {
+    fn parse(s: &str) -> Result<Cmp, String> {
+        Ok(match s {
+            "<" => Cmp::Lt,
+            ">" => Cmp::Gt,
+            "<=" => Cmp::Le,
+            ">=" => Cmp::Ge,
+            "==" => Cmp::Eq,
+            "!=" => Cmp::Ne,
+            other => return Err(format!("unknown comparison {:?}", other)),
+        })
+    }
+
+    /// Whether the comparison holds.
+    fn test(self, a: &Value, b: &Value) -> bool {
+        match self {
+            Cmp::Lt => to_f(a) < to_f(b),
+            Cmp::Gt => to_f(a) > to_f(b),
+            Cmp::Le => to_f(a) <= to_f(b),
+            Cmp::Ge => to_f(a) >= to_f(b),
+            Cmp::Eq => to_f(a) == to_f(b),
+            Cmp::Ne => to_f(a) != to_f(b),
+        }
+    }
+}
+
+/// One instruction of the tape, already parsed.
+#[derive(Clone, Debug)]
+enum Op {
+    Slots(usize),
+    Const(Value),
+    LoadSlot(usize),
+    StoreSlot(usize),
+    Arith(Arith),
+    Compare(Cmp),
+    Pop,
+    Print(usize),
+    Input(HoleType),
+    ToInt,
+    ToFloat,
+    Range(usize),
+    Iter,
+    ForIter(usize),
+    Jmp(usize),
+    JmpFalse(usize),
+    JmpTrue(usize),
+    /// slot[dst] = slot[a] <op> slot[b]
+    SlotOp(Arith, usize, usize, usize),
+    /// slot[dst] = slot[a] <op> a whole number
+    ConstOp(Arith, usize, usize, i64),
+    /// push slot[a] <cmp> slot[b]
+    Cmp2(Cmp, usize, usize),
+    Unrec(String),
+    Ret,
 }
 
 fn fmt_value(v: &Value) -> String {
@@ -126,49 +245,6 @@ fn to_f(v: &Value) -> f64 {
     }
 }
 
-/// A range needs whole numbers.
-fn whole(v: &Value) -> i64 {
-    match v {
-        Value::I(i) => *i,
-        _ => {
-            eprintln!("[engine] a range needs whole numbers");
-            std::process::exit(2);
-        }
-    }
-}
-
-fn hex_decode(s: &str) -> String {
-    let bytes: Vec<u8> = (0..s.len() / 2)
-        .map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap_or(0))
-        .collect();
-    String::from_utf8_lossy(&bytes).to_string()
-}
-
-/// Arithmetic on two recorded values. Integer inputs keep integer results;
-/// anything else falls back to floating point, like CPython does.
-fn arithmetic(op: &str, a: &Value, b: &Value) -> Value {
-    match (op, a, b) {
-        ("+", Value::I(x), Value::I(y)) => Value::I(x + y),
-        ("-", Value::I(x), Value::I(y)) => Value::I(x - y),
-        ("*", Value::I(x), Value::I(y)) => Value::I(x * y),
-        ("//", Value::I(x), Value::I(y)) => Value::I(floor_div(*x, *y)),
-        ("%", Value::I(x), Value::I(y)) => Value::I(floor_mod(*x, *y)),
-        _ => {
-            let x = to_f(a);
-            let y = to_f(b);
-            match op {
-                "+" => Value::F(x + y),
-                "-" => Value::F(x - y),
-                "*" => Value::F(x * y),
-                "/" => Value::F(x / y),
-                "//" => Value::F((x / y).floor()),
-                "%" => Value::F(x - (x / y).floor() * y),
-                _ => panic!("unknown op {}", op),
-            }
-        }
-    }
-}
-
 /// Division that rounds down, the way Python does it.
 fn floor_div(a: i64, b: i64) -> i64 {
     let q = a / b;
@@ -185,16 +261,21 @@ fn floor_mod(a: i64, b: i64) -> i64 {
     a - floor_div(a, b) * b
 }
 
-/// Comparison of two recorded values.
-fn compare(op: &str, a: &Value, b: &Value) -> bool {
-    match op {
-        "<" => to_f(a) < to_f(b),
-        ">" => to_f(a) > to_f(b),
-        "<=" => to_f(a) <= to_f(b),
-        ">=" => to_f(a) >= to_f(b),
-        "==" => to_f(a) == to_f(b),
-        "!=" => to_f(a) != to_f(b),
-        _ => panic!("unknown cmp {}", op),
+fn hex_decode(s: &str) -> String {
+    let bytes: Vec<u8> = (0..s.len() / 2)
+        .map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap_or(0))
+        .collect();
+    String::from_utf8_lossy(&bytes).to_string()
+}
+
+/// A range needs whole numbers.
+fn whole(v: &Value) -> i64 {
+    match v {
+        Value::I(i) => *i,
+        _ => {
+            eprintln!("[engine] a range needs whole numbers");
+            std::process::exit(2);
+        }
     }
 }
 
@@ -294,30 +375,143 @@ fn holes_of(text: &str) -> Vec<HoleType> {
     out
 }
 
-/// Where a jump goes: the line of the tape it names.
-fn jump_to(line_at: &HashMap<usize, usize>, arg: &str) -> usize {
-    match arg
-        .trim()
-        .parse::<usize>()
-        .ok()
-        .and_then(|n| line_at.get(&n))
-    {
-        Some(&i) => i,
-        None => {
-            eprintln!(
-                "[engine] the tape jumps to a line that is not there: {}",
-                arg
-            );
-            std::process::exit(2);
+/// Turns the text of a tape into instructions.
+///
+/// The tape is read once here. After this the engine never looks at text
+/// again, and a jump is an index into the instruction list rather than a
+/// line number to be looked up every time round the loop.
+fn parse_tape(text: &str) -> Result<Vec<Op>, String> {
+    let mut rows: Vec<(usize, String, String)> = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
         }
+        let mut it = t.splitn(2, ' ');
+        let op = it.next().unwrap_or("").to_string();
+        let arg = it.next().unwrap_or("").trim().to_string();
+        rows.push((n + 1, op, arg));
     }
+    let mut at: HashMap<usize, usize> = HashMap::new();
+    for (i, row) in rows.iter().enumerate() {
+        at.insert(row.0, i);
+    }
+
+    let mut out = Vec::with_capacity(rows.len());
+    for (_, op, arg) in &rows {
+        let parsed = match op.as_str() {
+            "SLOTS" => Op::Slots(number(arg, "slot count")?),
+            "C" => Op::Const(parse_const(arg)?),
+            "LOADD" => Op::LoadSlot(number(arg, "slot")?),
+            "STORED" => Op::StoreSlot(number(arg, "slot")?),
+            "OP" => Op::Arith(Arith::parse(arg)?),
+            "CMP" => Op::Compare(Cmp::parse(arg)?),
+            "P" => Op::Pop,
+            "PRINT" => Op::Print(number(arg, "count")?),
+            "INPUT" => Op::Input(if arg.is_empty() {
+                HoleType::Str
+            } else {
+                HoleType::parse(arg).ok_or_else(|| format!("unknown hole type {:?}", arg))?
+            }),
+            "TOINT" => Op::ToInt,
+            "TOFLOAT" => Op::ToFloat,
+            "RANGE" => Op::Range(number(arg, "range")?),
+            "ITER" => Op::Iter,
+            "FORITER" => Op::ForIter(jump(&at, arg)?),
+            "JMP" => Op::Jmp(jump(&at, arg)?),
+            "JMPF" => Op::JmpFalse(jump(&at, arg)?),
+            "JMPT" => Op::JmpTrue(jump(&at, arg)?),
+            "SLOTOP" => {
+                let mut p = arg.split_whitespace();
+                let a = Arith::parse(p.next().unwrap_or(""))?;
+                let dst = number(p.next().unwrap_or(""), "slot")?;
+                let x = number(p.next().unwrap_or(""), "slot")?;
+                let y = number(p.next().unwrap_or(""), "slot")?;
+                Op::SlotOp(a, dst, x, y)
+            }
+            "CONSTOP" => {
+                let mut p = arg.split_whitespace();
+                let a = Arith::parse(p.next().unwrap_or(""))?;
+                let dst = number(p.next().unwrap_or(""), "slot")?;
+                let x = number(p.next().unwrap_or(""), "slot")?;
+                let k = p.next().unwrap_or("").parse::<i64>().map_err(|_| {
+                    format!("expected a whole number, got {:?}", p.next().unwrap_or(""))
+                })?;
+                Op::ConstOp(a, dst, x, k)
+            }
+            "CMP2" => {
+                let mut p = arg.split_whitespace();
+                let c = Cmp::parse(p.next().unwrap_or(""))?;
+                let x = number(p.next().unwrap_or(""), "slot")?;
+                let y = number(p.next().unwrap_or(""), "slot")?;
+                Op::Cmp2(c, x, y)
+            }
+            "UNREC" => Op::Unrec(arg.clone()),
+            "RET" => Op::Ret,
+            other => return Err(format!("unknown instruction {:?}", other)),
+        };
+        out.push(parsed);
+    }
+    Ok(out)
+}
+
+fn number(arg: &str, what: &str) -> Result<usize, String> {
+    arg.parse::<usize>()
+        .map_err(|_| format!("expected a {}, got {:?}", what, arg))
+}
+
+fn jump(at: &HashMap<usize, usize>, arg: &str) -> Result<usize, String> {
+    let line = arg
+        .parse::<usize>()
+        .map_err(|_| format!("expected a line number, got {:?}", arg))?;
+    at.get(&line)
+        .copied()
+        .ok_or_else(|| format!("the tape jumps to line {}, which is not there", line))
+}
+
+fn parse_const(arg: &str) -> Result<Value, String> {
+    let mut it = arg.splitn(2, ' ');
+    let ty = it.next().unwrap_or("n");
+    let v = it.next().unwrap_or("");
+    Ok(match ty {
+        "i" => Value::I(
+            v.parse::<i64>()
+                .map_err(|_| format!("bad integer {:?}", v))?,
+        ),
+        "f" => Value::F(
+            v.parse::<f64>()
+                .map_err(|_| format!("bad decimal {:?}", v))?,
+        ),
+        "b" => Value::B(v == "1"),
+        "s" => Value::S(hex_decode(v)),
+        "n" => Value::N,
+        other => return Err(format!("unknown constant type {:?}", other)),
+    })
 }
 
 /// A jump needs a yes or no value. Anything else means a broken tape.
-fn truthy(v: &Option<Value>) -> Option<bool> {
+fn truthy(v: &Value) -> Option<bool> {
     match v {
-        Some(Value::B(b)) => Some(*b),
+        Value::B(b) => Some(*b),
         _ => None,
+    }
+}
+
+/// The type check the interceptor performs when the program converts a value
+/// that was typed earlier.
+fn parse_int(raw: &str) -> Result<Value, String> {
+    match raw.trim().parse::<i64>() {
+        Ok(v) => Ok(Value::I(v)),
+        Err(_) => Err(format!("not a valid integer: {:?}", raw)),
+    }
+}
+
+/// The type check the interceptor performs when the program converts a value
+/// that was typed earlier.
+fn parse_float(raw: &str) -> Result<Value, String> {
+    match raw.trim().parse::<f64>() {
+        Ok(v) => Ok(Value::F(v)),
+        Err(_) => Err(format!("not a valid decimal number: {:?}", raw)),
     }
 }
 
@@ -410,83 +604,55 @@ fn main() {
         return;
     }
 
+    let prog = match parse_tape(&text) {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("[engine] {}", msg);
+            std::process::exit(1);
+        }
+    };
+
     let mut slots: Vec<Value> = Vec::new();
     let mut stack: Vec<Value> = Vec::new();
     let mut hole_index: usize = 0;
-
-    // The tape is a list of instructions and a jump names a line of it.
-    // The program counter walks that list, so a loop in the tape is a loop
-    // in the program instead of a loop written out again and again.
-    let mut prog: Vec<(usize, String, String)> = Vec::new();
-    for (n, line) in text.lines().enumerate() {
-        let t = line.trim();
-        if t.is_empty() {
-            continue;
-        }
-        let mut it = t.splitn(2, ' ');
-        let op = it.next().unwrap_or("").to_string();
-        let arg = it.next().unwrap_or("").trim().to_string();
-        prog.push((n + 1, op, arg));
-    }
-    let mut line_at: HashMap<usize, usize> = HashMap::new();
-    for (i, p) in prog.iter().enumerate() {
-        line_at.insert(p.0, i);
-    }
-
     let mut pc: usize = 0;
-    while pc < prog.len() {
-        let (_, op, arg) = prog[pc].clone();
 
-        match op.as_str() {
-            "SLOTS" => {
-                let n: usize = arg.parse().unwrap();
-                slots = vec![Value::I(0); n];
+    while pc < prog.len() {
+        match &prog[pc] {
+            Op::Slots(n) => {
+                slots = vec![Value::I(0); *n];
             }
-            "C" => {
-                let mut p = arg.splitn(2, ' ');
-                let ty = p.next().unwrap_or("n");
-                let v = p.next().unwrap_or("");
-                let val = match ty {
-                    "i" => Value::I(v.parse::<i64>().unwrap()),
-                    "f" => Value::F(v.parse::<f64>().unwrap()),
-                    "b" => Value::B(v == "1"),
-                    "s" => Value::S(hex_decode(v)),
-                    "n" => Value::N,
-                    _ => Value::S(String::new()),
-                };
-                stack.push(val);
+            Op::Const(v) => stack.push(v.clone()),
+            Op::LoadSlot(i) => {
+                stack.push(slots.get(*i).cloned().unwrap_or(Value::N));
             }
-            "LOADD" => {
-                let i: usize = arg.parse().unwrap();
-                stack.push(slots[i].clone());
+            Op::StoreSlot(i) => {
+                let v = stack.pop().unwrap_or(Value::N);
+                if let Some(slot) = slots.get_mut(*i) {
+                    *slot = v;
+                }
             }
-            "STORED" => {
-                let i: usize = arg.parse().unwrap();
-                let v = stack.pop().expect("stack underflow");
-                slots[i] = v;
-            }
-            "OP" => {
-                let b = stack.pop().expect("stack underflow");
-                let a = stack.pop().expect("stack underflow");
-                if matches!(arg.as_str(), "/" | "//" | "%") && to_f(&b) == 0.0 {
+            Op::Arith(a) => {
+                let b = stack.pop().unwrap_or(Value::N);
+                let c = stack.pop().unwrap_or(Value::N);
+                if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && to_f(&b) == 0.0 {
                     eprintln!("[engine] division by zero");
                     std::process::exit(2);
                 }
-                stack.push(arithmetic(&arg, &a, &b));
+                stack.push(a.apply(&c, &b));
             }
-            "CMP" => {
-                let b = stack.pop().expect("stack underflow");
-                let a = stack.pop().expect("stack underflow");
-                stack.push(Value::B(compare(&arg, &a, &b)));
+            Op::Compare(c) => {
+                let b = stack.pop().unwrap_or(Value::N);
+                let a = stack.pop().unwrap_or(Value::N);
+                stack.push(Value::B(c.test(&a, &b)));
             }
-            "P" => {
+            Op::Pop => {
                 stack.pop();
             }
-            "PRINT" => {
-                let n: usize = arg.parse().unwrap();
+            Op::Print(n) => {
                 let mut vals = Vec::new();
-                for _ in 0..n {
-                    vals.push(stack.pop().expect("stack underflow"));
+                for _ in 0..*n {
+                    vals.push(stack.pop().unwrap_or(Value::N));
                 }
                 vals.reverse();
                 let s: Vec<String> = vals.iter().map(fmt_value).collect();
@@ -498,7 +664,7 @@ fn main() {
                 // recorder emits a matching "P" to drop it later
                 stack.push(Value::N);
             }
-            "INPUT" => {
+            Op::Input(declared) => {
                 // ---- the hole, and the gate in front of it ----
                 // The prompt sits on the stack as a string.
                 let prompt = match stack.pop() {
@@ -519,21 +685,10 @@ fn main() {
                 // Which type does this hole want? The tape declares it; a
                 // type table can override it so the same executable takes a
                 // different type without being recorded again.
-                let declared = if arg.is_empty() {
-                    HoleType::Str
-                } else {
-                    match HoleType::parse(&arg) {
-                        Some(t) => t,
-                        None => {
-                            eprintln!("[interceptor] unknown hole type {:?}", arg);
-                            std::process::exit(2);
-                        }
-                    }
-                };
                 let wanted = type_override
                     .as_ref()
                     .and_then(|t| t.get(&hole_index).copied())
-                    .unwrap_or(declared);
+                    .unwrap_or(*declared);
                 hole_index += 1;
 
                 // The gate: turn the text into a value of the wanted type.
@@ -546,8 +701,7 @@ fn main() {
                     }
                 }
             }
-            "TOINT" => {
-                // a conversion the original program did on an already typed value
+            Op::ToInt => {
                 let raw = match stack.pop() {
                     Some(Value::S(s)) => s,
                     Some(other) => fmt_value(&other),
@@ -562,7 +716,7 @@ fn main() {
                     }
                 }
             }
-            "TOFLOAT" => {
+            Op::ToFloat => {
                 let raw = match stack.pop() {
                     Some(Value::S(s)) => s,
                     Some(other) => fmt_value(&other),
@@ -577,12 +731,11 @@ fn main() {
                     }
                 }
             }
-            "RANGE" => {
+            Op::Range(n) => {
                 // the bounds sit on the stack: stop, then start, then step
-                let n: usize = arg.parse().unwrap();
                 let r = match n {
                     1 => {
-                        let stop = stack.pop().expect("stack underflow");
+                        let stop = stack.pop().unwrap_or(Value::N);
                         RangeVal {
                             start: 0,
                             stop: whole(&stop),
@@ -591,8 +744,8 @@ fn main() {
                         }
                     }
                     2 => {
-                        let stop = stack.pop().expect("stack underflow");
-                        let start = stack.pop().expect("stack underflow");
+                        let stop = stack.pop().unwrap_or(Value::N);
+                        let start = stack.pop().unwrap_or(Value::N);
                         let s = whole(&start);
                         RangeVal {
                             start: s,
@@ -602,9 +755,9 @@ fn main() {
                         }
                     }
                     _ => {
-                        let step = stack.pop().expect("stack underflow");
-                        let stop = stack.pop().expect("stack underflow");
-                        let start = stack.pop().expect("stack underflow");
+                        let step = stack.pop().unwrap_or(Value::N);
+                        let stop = stack.pop().unwrap_or(Value::N);
+                        let start = stack.pop().unwrap_or(Value::N);
                         let s = whole(&start);
                         RangeVal {
                             start: s,
@@ -616,8 +769,8 @@ fn main() {
                 };
                 stack.push(Value::R(r));
             }
-            "ITER" => {
-                let v = stack.pop().expect("stack underflow");
+            Op::Iter => {
+                let v = stack.pop().unwrap_or(Value::N);
                 match v {
                     Value::R(r) => {
                         let mut it = r.clone();
@@ -630,7 +783,7 @@ fn main() {
                     }
                 }
             }
-            "FORITER" => {
+            Op::ForIter(target) => {
                 let r = match stack.last() {
                     Some(Value::R(r)) => r.clone(),
                     _ => {
@@ -651,20 +804,48 @@ fn main() {
                         // no numbers left: drop the iterator, leave None
                         stack.pop();
                         stack.push(Value::N);
-                        pc = jump_to(&line_at, &arg);
+                        pc = *target;
                         continue;
                     }
                 }
             }
-            "JMP" => {
-                pc = jump_to(&line_at, &arg);
+            Op::SlotOp(a, dst, x, y) => {
+                let xv = slots.get(*x).cloned().unwrap_or(Value::N);
+                let yv = slots.get(*y).cloned().unwrap_or(Value::N);
+                if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && to_f(&yv) == 0.0 {
+                    eprintln!("[engine] division by zero");
+                    std::process::exit(2);
+                }
+                let r = a.apply(&xv, &yv);
+                if let Some(slot) = slots.get_mut(*dst) {
+                    *slot = r;
+                }
+            }
+            Op::ConstOp(a, dst, x, k) => {
+                let xv = slots.get(*x).cloned().unwrap_or(Value::N);
+                if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && *k == 0 {
+                    eprintln!("[engine] division by zero");
+                    std::process::exit(2);
+                }
+                let r = a.apply(&xv, &Value::I(*k));
+                if let Some(slot) = slots.get_mut(*dst) {
+                    *slot = r;
+                }
+            }
+            Op::Cmp2(c, x, y) => {
+                let xv = slots.get(*x).cloned().unwrap_or(Value::N);
+                let yv = slots.get(*y).cloned().unwrap_or(Value::N);
+                stack.push(Value::B(c.test(&xv, &yv)));
+            }
+            Op::Jmp(target) => {
+                pc = *target;
                 continue;
             }
-            "JMPF" => {
-                let v = stack.pop();
+            Op::JmpFalse(target) => {
+                let v = stack.pop().unwrap_or(Value::N);
                 match truthy(&v) {
                     Some(false) => {
-                        pc = jump_to(&line_at, &arg);
+                        pc = *target;
                         continue;
                     }
                     Some(true) => {}
@@ -674,11 +855,11 @@ fn main() {
                     }
                 }
             }
-            "JMPT" => {
-                let v = stack.pop();
+            Op::JmpTrue(target) => {
+                let v = stack.pop().unwrap_or(Value::N);
                 match truthy(&v) {
                     Some(true) => {
-                        pc = jump_to(&line_at, &arg);
+                        pc = *target;
                         continue;
                     }
                     Some(false) => {}
@@ -688,35 +869,16 @@ fn main() {
                     }
                 }
             }
-            "UNREC" => {
-                eprintln!("[engine] this branch was never recorded: {}", arg);
+            Op::Unrec(text) => {
+                eprintln!("[engine] this branch was never recorded: {}", text);
                 eprintln!("[engine] blocked here, the program did not continue");
                 std::process::exit(2);
             }
-            "RET" => break,
-            _ => {}
+            Op::Ret => break,
         }
         pc += 1;
     }
     let _ = io::stdout().flush();
-}
-
-/// The type check the interceptor performs when the program converts a value
-/// that was typed earlier.
-fn parse_int(raw: &str) -> Result<Value, String> {
-    match raw.trim().parse::<i64>() {
-        Ok(v) => Ok(Value::I(v)),
-        Err(_) => Err(format!("not a valid integer: {:?}", raw)),
-    }
-}
-
-/// The type check the interceptor performs when the program converts a value
-/// that was typed earlier.
-fn parse_float(raw: &str) -> Result<Value, String> {
-    match raw.trim().parse::<f64>() {
-        Ok(v) => Ok(Value::F(v)),
-        Err(_) => Err(format!("not a valid decimal number: {:?}", raw)),
-    }
 }
 
 #[cfg(test)]
@@ -725,73 +887,52 @@ mod tests {
 
     #[test]
     fn integer_arithmetic_stays_integer() {
-        assert_eq!(arithmetic("+", &Value::I(2), &Value::I(3)), Value::I(5));
-        assert_eq!(arithmetic("-", &Value::I(2), &Value::I(3)), Value::I(-1));
-        assert_eq!(arithmetic("*", &Value::I(4), &Value::I(3)), Value::I(12));
-        assert_eq!(arithmetic("//", &Value::I(7), &Value::I(3)), Value::I(2));
-        assert_eq!(arithmetic("%", &Value::I(7), &Value::I(3)), Value::I(1));
-    }
-
-    #[test]
-    fn a_range_walks_over_its_numbers() {
-        let up = RangeVal {
-            start: 0,
-            stop: 5,
-            step: 1,
-            pos: 0,
-        };
-        assert_eq!(up.next_value(), Some(0));
-        let by_two = RangeVal {
-            start: 2,
-            stop: 8,
-            step: 2,
-            pos: 2,
-        };
-        assert_eq!(by_two.next_value(), Some(2));
-        let down = RangeVal {
-            start: 8,
-            stop: 2,
-            step: -2,
-            pos: 8,
-        };
-        assert_eq!(down.next_value(), Some(8));
-        let empty = RangeVal {
-            start: 0,
-            stop: 0,
-            step: 1,
-            pos: 0,
-        };
-        assert_eq!(empty.next_value(), None);
-        let past = RangeVal {
-            start: 0,
-            stop: 3,
-            step: 1,
-            pos: 3,
-        };
-        assert_eq!(past.next_value(), None);
-    }
-
-    #[test]
-    fn division_rounds_down_the_way_python_does() {
-        assert_eq!(arithmetic("//", &Value::I(7), &Value::I(3)), Value::I(2));
-        assert_eq!(arithmetic("//", &Value::I(-7), &Value::I(2)), Value::I(-4));
-        assert_eq!(arithmetic("//", &Value::I(7), &Value::I(-2)), Value::I(-4));
-        assert_eq!(arithmetic("%", &Value::I(7), &Value::I(-2)), Value::I(-1));
-        assert_eq!(arithmetic("%", &Value::I(-7), &Value::I(2)), Value::I(1));
+        assert_eq!(Arith::Add.apply(&Value::I(2), &Value::I(3)), Value::I(5));
+        assert_eq!(Arith::Sub.apply(&Value::I(2), &Value::I(3)), Value::I(-1));
+        assert_eq!(Arith::Mul.apply(&Value::I(4), &Value::I(3)), Value::I(12));
+        assert_eq!(
+            Arith::FloorDiv.apply(&Value::I(7), &Value::I(3)),
+            Value::I(2)
+        );
+        assert_eq!(Arith::Mod.apply(&Value::I(7), &Value::I(3)), Value::I(1));
     }
 
     #[test]
     fn mixing_int_and_float_falls_back_to_float() {
-        assert_eq!(arithmetic("*", &Value::I(2), &Value::F(1.5)), Value::F(3.0));
-        assert_eq!(arithmetic("+", &Value::F(1.5), &Value::I(2)), Value::F(3.5));
+        assert_eq!(
+            Arith::Mul.apply(&Value::I(2), &Value::F(1.5)),
+            Value::F(3.0)
+        );
+        assert_eq!(
+            Arith::Add.apply(&Value::F(1.5), &Value::I(2)),
+            Value::F(3.5)
+        );
+    }
+
+    #[test]
+    fn division_rounds_down_the_way_python_does() {
+        assert_eq!(
+            Arith::FloorDiv.apply(&Value::I(7), &Value::I(3)),
+            Value::I(2)
+        );
+        assert_eq!(
+            Arith::FloorDiv.apply(&Value::I(-7), &Value::I(2)),
+            Value::I(-4)
+        );
+        assert_eq!(
+            Arith::FloorDiv.apply(&Value::I(7), &Value::I(-2)),
+            Value::I(-4)
+        );
+        assert_eq!(Arith::Mod.apply(&Value::I(7), &Value::I(-2)), Value::I(-1));
+        assert_eq!(Arith::Mod.apply(&Value::I(-7), &Value::I(2)), Value::I(1));
     }
 
     #[test]
     fn comparisons_work_across_types() {
-        assert!(compare("<", &Value::I(1), &Value::I(2)));
-        assert!(!compare("<", &Value::I(2), &Value::I(1)));
-        assert!(compare(">", &Value::F(2.5), &Value::F(1.5)));
-        assert!(compare("==", &Value::I(3), &Value::F(3.0)));
+        assert!(Cmp::Lt.test(&Value::I(1), &Value::I(2)));
+        assert!(!Cmp::Lt.test(&Value::I(2), &Value::I(1)));
+        assert!(Cmp::Gt.test(&Value::F(2.5), &Value::F(1.5)));
+        assert!(Cmp::Eq.test(&Value::I(3), &Value::F(3.0)));
     }
 
     #[test]
@@ -813,7 +954,7 @@ mod tests {
     fn the_gate_accepts_valid_decimals() {
         assert_eq!(convert_input("1.5", HoleType::Float), Ok(Value::F(1.5)));
         assert_eq!(
-            convert_input("  2.25 ", HoleType::Float),
+            convert_input("  2.25  ", HoleType::Float),
             Ok(Value::F(2.25))
         );
         assert_eq!(convert_input("10", HoleType::Float), Ok(Value::F(10.0)));
@@ -897,23 +1038,6 @@ mod tests {
     }
 
     #[test]
-    fn a_jump_finds_the_line_it_names() {
-        let mut at: HashMap<usize, usize> = HashMap::new();
-        at.insert(1, 0);
-        at.insert(9, 3);
-        assert_eq!(jump_to(&at, "9"), 3);
-        assert_eq!(jump_to(&at, " 1 "), 0);
-    }
-
-    #[test]
-    fn a_jump_needs_a_yes_or_no_value() {
-        assert_eq!(truthy(&Some(Value::B(true))), Some(true));
-        assert_eq!(truthy(&Some(Value::B(false))), Some(false));
-        assert_eq!(truthy(&Some(Value::I(1))), None);
-        assert_eq!(truthy(&None), None);
-    }
-
-    #[test]
     fn a_bad_type_table_is_rejected() {
         let dir = std::env::temp_dir().join("tapehole_type_table_bad_test");
         std::fs::create_dir_all(&dir).unwrap();
@@ -921,5 +1045,78 @@ mod tests {
         std::fs::write(&file, "0 banana\n").unwrap();
         assert!(load_type_table(file.to_str().unwrap()).is_err());
         let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn a_tape_becomes_a_list_of_instructions() {
+        let tape = "SLOTS 2\nC i 5\nSTORED 0\nLOADD 0\nCMP <\nJMPF 7\nP\nRET\n";
+        let prog = parse_tape(tape).unwrap();
+        assert_eq!(prog.len(), 8);
+        assert!(matches!(prog[0], Op::Slots(2)));
+        assert!(matches!(prog[1], Op::Const(Value::I(5))));
+        // the jump points at the instruction, not at a line of text
+        assert!(matches!(prog[5], Op::JmpFalse(6)));
+    }
+
+    #[test]
+    fn a_fused_instruction_is_parsed() {
+        let tape = "SLOTS 2\nSLOTOP + 1 1 2\nCONSTOP + 2 2 1\nCMP2 < 2 0\nRET\n";
+        let prog = parse_tape(tape).unwrap();
+        assert!(matches!(prog[1], Op::SlotOp(Arith::Add, 1, 1, 2)));
+        assert!(matches!(prog[2], Op::ConstOp(Arith::Add, 2, 2, 1)));
+        assert!(matches!(prog[3], Op::Cmp2(Cmp::Lt, 2, 0)));
+    }
+
+    #[test]
+    fn a_tape_with_nonsense_in_it_is_rejected() {
+        assert!(parse_tape("SLOTS x\n").is_err());
+        assert!(parse_tape("FLY 3\n").is_err());
+        assert!(parse_tape("JMP 99\n").is_err());
+    }
+
+    #[test]
+    fn a_jump_needs_a_yes_or_no_value() {
+        assert_eq!(truthy(&Value::B(true)), Some(true));
+        assert_eq!(truthy(&Value::B(false)), Some(false));
+        assert_eq!(truthy(&Value::I(1)), None);
+    }
+
+    #[test]
+    fn a_range_walks_over_its_numbers() {
+        let up = RangeVal {
+            start: 0,
+            stop: 5,
+            step: 1,
+            pos: 0,
+        };
+        assert_eq!(up.next_value(), Some(0));
+        let by_two = RangeVal {
+            start: 2,
+            stop: 8,
+            step: 2,
+            pos: 2,
+        };
+        assert_eq!(by_two.next_value(), Some(2));
+        let down = RangeVal {
+            start: 8,
+            stop: 2,
+            step: -2,
+            pos: 8,
+        };
+        assert_eq!(down.next_value(), Some(8));
+        let empty = RangeVal {
+            start: 0,
+            stop: 0,
+            step: 1,
+            pos: 0,
+        };
+        assert_eq!(empty.next_value(), None);
+        let past = RangeVal {
+            start: 0,
+            stop: 3,
+            step: 1,
+            pos: 3,
+        };
+        assert_eq!(past.next_value(), None);
     }
 }

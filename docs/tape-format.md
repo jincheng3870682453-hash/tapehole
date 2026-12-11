@@ -38,6 +38,9 @@ recorded function, slot 1 the second, and so on.
 | `RANGE <n>` | pop `n` bounds and push a range of numbers |
 | `ITER` | pop a range and push an iterator over it |
 | `FORITER <line>` | take the next number of the iterator; jump to that line when there is none |
+| `SLOTOP <op> <dst> <a> <b>` | slot `dst` = slot `a` <op> slot `b` |
+| `CONSTOP <op> <dst> <a> <k>` | slot `dst` = slot `a` <op> the whole number `k` |
+| `CMP2 <cmp> <a> <b>` | push slot `a` <cmp> slot `b` |
 | `UNREC <text>` | a branch that was never recorded; running it stops the program |
 | `RET` | stop |
 
@@ -156,6 +159,28 @@ JMP 14
 
 Line 22 is the body of the loop, written down once. Line 34 jumps back to it.
 The program that reads this tape is the program the original author wrote.
+
+## The fused instructions
+
+A loop body like `total = total + k` is four instructions in plain form:
+
+```
+LOADD 1
+LOADD 2
+OP +
+STORED 1
+```
+
+The recorder looks for these patterns and writes them down as one instruction
+instead, because the engine does less work per round:
+
+```
+SLOTOP + 1 1 2
+```
+
+Same for a comparison between two slots (`CMP2`) and for adding a whole
+number to a slot (`CONSTOP`). It is the same trick a C compiler plays when it
+keeps a value in a register instead of pushing it on the stack.
 
 ## The for loop
 
