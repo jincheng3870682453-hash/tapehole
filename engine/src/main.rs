@@ -805,7 +805,68 @@ fn parse_tape(text: &str) -> Result<Vec<Op>, String> {
         };
         out.push(parsed);
     }
+    check_slots(&out)?;
     Ok(out)
+}
+
+/// Checks that every slot the tape names is really there.
+///
+/// This runs once, when the tape is read. After it, the engine can read a
+/// slot without looking at the number again.
+fn check_slots(prog: &[Op]) -> Result<(), String> {
+    let n = match prog.first() {
+        Some(Op::Slots(n)) => *n,
+        _ => return Err("the tape has to start with SLOTS".to_string()),
+    };
+    for op in prog.iter() {
+        let mut want = |i: usize| -> Result<(), String> {
+            if i < n {
+                Ok(())
+            } else {
+                Err(format!("slot {} does not exist, the tape has {} slots", i, n))
+            }
+        };
+        match op {
+            Op::LoadSlot(i) | Op::StoreSlot(i) | Op::StoreSlotJ(i, _) => want(*i)?,
+            Op::SlotOp(_, d, a, b) | Op::SlotOpJ(_, d, a, b, _) => {
+                want(*d)?;
+                want(*a)?;
+                want(*b)?;
+            }
+            Op::ConstOp(_, d, a, _) | Op::ConstOpJ(_, d, a, _, _) => {
+                want(*d)?;
+                want(*a)?;
+            }
+            Op::Cmp2(_, a, b) | Op::Op2(_, a, b) => {
+                want(*a)?;
+                want(*b)?;
+            }
+            Op::Cmp2c(_, a, _) | Op::Op1c(_, a, _) | Op::Op1cCmp(_, _, a, _, _) => want(*a)?,
+            Op::Move(d, s) | Op::MoveJ(d, s, _) => {
+                want(*d)?;
+                want(*s)?;
+            }
+            Op::Set(d, _) | Op::SetJ(d, _, _) => want(*d)?,
+            Op::JmpFalse2(_, a, b, _) | Op::JmpTrue2(_, a, b, _) => {
+                want(*a)?;
+                want(*b)?;
+            }
+            Op::JmpFalse2c(_, a, _, _) | Op::JmpTrue2c(_, a, _, _) => want(*a)?,
+            Op::Jmp2(_, a, b, _, _) => {
+                want(*a)?;
+                want(*b)?;
+            }
+            Op::Jmp2c(_, a, _, _, _) => want(*a)?,
+            Op::IncrJmp(_, d, b, _, _, _) => {
+                want(*d)?;
+                want(*b)?;
+            }
+            Op::IncrJmpc(_, d, _, _, _, _) => want(*d)?,
+            Op::ForiStore(s, _) => want(*s)?,
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn number(arg: &str, what: &str) -> Result<usize, String> {
@@ -1748,19 +1809,19 @@ mod tests {
 
     #[test]
     fn a_fused_instruction_is_parsed() {
-        let tape = "SLOTS 2\nSLOTOP + 1 1 2\nCONSTOP + 2 2 1\nCMP2 < 2 0\nRET\n";
+        let tape = "SLOTS 2\nSLOTOP + 1 1 0\nCONSTOP + 1 1 5\nCMP2 < 1 0\nRET\n";
         let prog = parse_tape(tape).unwrap();
-        assert!(matches!(prog[1], Op::SlotOp(Arith::Add, 1, 1, 2)));
-        assert!(matches!(prog[2], Op::ConstOp(Arith::Add, 2, 2, 1)));
-        assert!(matches!(prog[3], Op::Cmp2(Cmp::Lt, 2, 0)));
+        assert!(matches!(prog[1], Op::SlotOp(Arith::Add, 1, 1, 0)));
+        assert!(matches!(prog[2], Op::ConstOp(Arith::Add, 1, 1, 5)));
+        assert!(matches!(prog[3], Op::Cmp2(Cmp::Lt, 1, 0)));
     }
 
     #[test]
     fn a_fused_expression_is_parsed() {
-        let tape = "SLOTS 2\nOP2 + 1 2\nOP1C + 1 5\nRET\n";
+        let tape = "SLOTS 2\nOP2 + 1 0\nOP1C + 0 5\nRET\n";
         let prog = parse_tape(tape).unwrap();
-        assert!(matches!(prog[1], Op::Op2(Arith::Add, 1, 2)));
-        assert!(matches!(prog[2], Op::Op1c(Arith::Add, 1, 5)));
+        assert!(matches!(prog[1], Op::Op2(Arith::Add, 1, 0)));
+        assert!(matches!(prog[2], Op::Op1c(Arith::Add, 0, 5)));
     }
 
     #[test]
@@ -1785,6 +1846,16 @@ mod tests {
         assert!(matches!(prog[4], Op::SetJ(1, 5, 7)));
         assert!(matches!(prog[5], Op::StoreSlotJ(1, 7)));
         assert!(matches!(prog[6], Op::Op1cCmp(Arith::Mod, Cmp::Eq, 0, 2, 0)));
+    }
+
+    #[test]
+    fn a_tape_that_names_a_slot_that_is_not_there_is_rejected() {
+        // The engine used to quietly treat a missing slot as nothing, and
+        // the program carried on with a wrong answer. Better to say so.
+        let tape = "SLOTS 2\nSLOTOP + 1 1 5\nRET\n";
+        assert!(parse_tape(tape).is_err());
+        let tape = "SLOTS 2\nRET\n";
+        assert!(parse_tape(tape).is_ok());
     }
 
     #[test]
