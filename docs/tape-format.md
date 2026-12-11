@@ -38,9 +38,6 @@ recorded function, slot 1 the second, and so on.
 | `RANGE <n>` | pop `n` bounds and push a range of numbers |
 | `ITER` | pop a range and push an iterator over it |
 | `FORITER <line>` | take the next number of the iterator; jump to that line when there is none |
-| `SLOTOP <op> <dst> <a> <b>` | slot `dst` = slot `a` <op> slot `b` |
-| `CONSTOP <op> <dst> <a> <k>` | slot `dst` = slot `a` <op> the whole number `k` |
-| `CMP2 <cmp> <a> <b>` | push slot `a` <cmp> slot `b` |
 | `UNREC <text>` | a branch that was never recorded; running it stops the program |
 | `RET` | stop |
 
@@ -106,59 +103,27 @@ header as line 1.
 | `JMPF <line>` | go to that line when the yes/no value on top is false |
 | `JMPT <line>` | go to that line when the yes/no value on top is true |
 
-Here is the whole of `examples/branch.py` as a tape:
+Here is the whole of `examples/loopcount.py` as a tape:
 
 ```
 SLOTS 3
 C s 6e203d20
 INPUT int
 STORED 0
-LOADD 0
-C i 10
-CMP >
-JMPF 42
-C s 626967
-LOADD 0
-PRINT 2
-P
-JMP 14
-C i 0
-STORED 1
-C i 0
-STORED 2
-LOADD 2
-LOADD 0
-CMP <
-JMPF 35
-LOADD 1
-LOADD 2
-OP +
-STORED 1
-LOADD 2
-C i 1
-OP +
-STORED 2
-LOADD 2
-LOADD 0
-CMP <
-JMPF 35
-JMP 22
+SET 1 0
+SET 2 0
+JMPF2 < 2 0 10
+SLOTOP + 1 1 2
+INCRJMP < 2 0 1 8 10
 C s 6f7574203d
 LOADD 1
-PRINT 2
-P
-LOADD 1
-P
+PRINTD 2
 RET
-C s 736d616c6c
-LOADD 0
-PRINT 2
-P
-JMP 14
 ```
 
-Line 22 is the body of the loop, written down once. Line 34 jumps back to it.
-The program that reads this tape is the program the original author wrote.
+Line 8 is the body of the loop, written down once. Line 9 jumps back to it.
+The program that reads this tape is the program the original author wrote: the
+loop runs as many rounds as the number the human typed.
 
 ## The fused instructions
 
@@ -182,6 +147,50 @@ Same for a comparison between two slots (`CMP2`) and for adding a whole
 number to a slot (`CONSTOP`). It is the same trick a C compiler plays when it
 keeps a value in a register instead of pushing it on the stack.
 
+The recorder goes a step further and joins the pieces of a loop together. In
+the tape above, the whole round of the loop is two instructions: `SLOTOP`
+does the addition, and `INCRJMP` counts up and decides whether to go round
+again. Neither of them touches the stack, so a round of the loop costs almost
+nothing.
+
+### The whole fused set
+
+| Instruction | Meaning |
+|---|---|
+| `SLOTOP <op> <dst> <a> <b>` | slot `dst` = slot `a` <op> slot `b` |
+| `CONSTOP <op> <dst> <a> <k>` | slot `dst` = slot `a` <op> the whole number `k` |
+| `OP2 <op> <a> <b>` | push slot `a` <op> slot `b` |
+| `OP1C <op> <a> <k>` | push slot `a` <op> the whole number `k` |
+| `CMP2 <cmp> <a> <b>` | push slot `a` <cmp> slot `b` |
+| `CMP2C <cmp> <a> <k>` | push slot `a` <cmp> the whole number `k` |
+| `JMPF2 <cmp> <a> <b> <line>` | jump to `line` when slot `a` <cmp> slot `b` is false |
+| `JMPT2 <cmp> <a> <b> <line>` | jump to `line` when slot `a` <cmp> slot `b` is true |
+| `JMPF2C <cmp> <a> <k> <line>` | jump to `line` when slot `a` <cmp> the whole number `k` is false |
+| `JMPT2C <cmp> <a> <k> <line>` | jump to `line` when slot `a` <cmp> the whole number `k` is true |
+| `JMP2 <cmp> <a> <b> <yes> <no>` | go to `yes` when slot `a` <cmp> slot `b` is true, otherwise to `no` |
+| `JMP2C <cmp> <a> <k> <yes> <no>` | the same, against a whole number |
+| `INCRJMP <cmp> <d> <b> <k> <yes> <no>` | slot `d` += `k`, then compare slot `d` <cmp> slot `b` |
+| `INCRJMPC <cmp> <d> <k> <m> <yes> <no>` | slot `d` += `k`, then compare slot `d` <cmp> the whole number `m` |
+| `FORISTORE <slot> <line>` | take the next number of the iterator into `slot`; jump to `line` when there is none |
+| `MOVE <dst> <src>` | slot `dst` = slot `src` |
+| `SET <dst> <k>` | slot `dst` = the whole number `k` |
+| `PRINTD <n>` | pop `n` values and print them, space separated, without leaving a None behind |
+| `SLOTOPJ <op> <dst> <a> <b> <line>` | slot `dst` = slot `a` <op> slot `b`, then jump to `line` |
+| `CONSTOPJ <op> <dst> <a> <k> <line>` | slot `dst` = slot `a` <op> the whole number `k`, then jump to `line` |
+| `MOVEJ <dst> <src> <line>` | slot `dst` = slot `src`, then jump to `line` |
+| `SETJ <dst> <k> <line>` | slot `dst` = the whole number `k`, then jump to `line` |
+| `STOREDJ <slot> <line>` | pop a value into `slot`, then jump to `line` |
+| `OP1CCMP <op> <cmp> <a> <k> <m>` | push (slot `a` <op> the whole number `k`) <cmp> the whole number `m` |
+
+A jump that names two places replaces a comparison and the two jumps that
+followed it. The engine reads the slot once and goes straight to the right
+line, so the comparison never has to sit on the stack.
+
+An instruction that ends a loop can carry the jump back with it. The `J`
+instructions do the same work and then go straight to the next round, so a
+loop that ends with an assignment does not need a jump of its own. That is
+one instruction less on every round of the loop.
+
 ## The for loop
 
 A `for` loop over a `range()` becomes three instructions:
@@ -198,6 +207,35 @@ takes the start, the stop and the step. The number of rounds is worked out
 when the program runs, so the same tape walks a different number of numbers
 for a different answer.
 
+When the loop body starts by putting the number into a slot, the two
+instructions become one:
+
+```
+FORISTORE 1 17  <- the next number goes straight into slot 1
+```
+
+Here is the whole of `examples/forloop.py` as a tape. The body of the loop
+is two instructions: one takes the next number, the other adds it and goes
+round again.
+
+```
+SLOTS 3
+C s 6e203d20
+INPUT int
+STORED 0
+SET 1 0
+LOADD 0
+RANGE 1
+ITER
+FORISTORE 2 11
+SLOTOPJ + 1 1 2 9
+P
+C s 73756d203d
+LOADD 1
+PRINTD 2
+RET
+```
+
 ## When a branch cannot be translated
 
 A branch whose condition cannot change — `if 3 > 5` — is written down as the
@@ -205,7 +243,7 @@ one way it can go. That is not a guess: the condition is fixed.
 
 A branch that *can* change keeps both sides, even if the sample run only went
 down one of them. If that other side needs code the recorder cannot translate
-(so far: `for` loops, function calls, lists), the tape marks it:
+(so far: function calls, lists), the tape marks it:
 
 ```
 UNREC FOR_ITER at offset 124

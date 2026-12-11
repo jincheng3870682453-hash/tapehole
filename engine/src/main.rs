@@ -17,14 +17,20 @@ use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::io::{self, Write};
+use std::rc::Rc;
 
+/// A value the program holds.
+///
+/// The two bulky kinds (text and a range) live behind a pointer, so a value
+/// stays small. That matters more than it looks: the hot loop copies values
+/// on every single instruction, and a big value makes every copy expensive.
 #[derive(Clone, Debug, PartialEq)]
 enum Value {
     I(i64),
     F(f64),
     B(bool),
-    S(String),
-    R(RangeVal),
+    S(Rc<str>),
+    R(Box<RangeVal>),
     N,
 }
 
@@ -55,6 +61,17 @@ impl RangeVal {
         } else {
             None
         }
+    }
+
+    /// The next number of the range, and the range moves on.
+    ///
+    /// The range is walked in place. Copying it would mean a fresh piece
+    /// of memory on every round of the loop, and a for loop has millions
+    /// of rounds.
+    fn take_next(&mut self) -> Option<i64> {
+        let v = self.next_value()?;
+        self.pos += self.step;
+        Some(v)
     }
 }
 
@@ -114,6 +131,21 @@ impl Arith {
         })
     }
 
+    /// The result of the operation on two whole numbers.
+    ///
+    /// This is the path a loop takes, so it does not build any values it
+    /// does not need and never turns a whole number into a decimal.
+    fn apply_int(self, x: i64, y: i64) -> Value {
+        match self {
+            Arith::Add => Value::I(x + y),
+            Arith::Sub => Value::I(x - y),
+            Arith::Mul => Value::I(x * y),
+            Arith::FloorDiv => Value::I(floor_div(x, y)),
+            Arith::Mod => Value::I(floor_mod(x, y)),
+            Arith::Div => Value::F(x as f64 / y as f64),
+        }
+    }
+
     /// The result of the operation on two values.
     fn apply(self, a: &Value, b: &Value) -> Value {
         match (self, a, b) {
@@ -164,13 +196,83 @@ impl Cmp {
 
     /// Whether the comparison holds.
     fn test(self, a: &Value, b: &Value) -> bool {
+        match (a, b) {
+            (Value::I(x), Value::I(y)) => self.test_int(*x, *y),
+            (Value::S(x), Value::S(y)) => self.test_text(x.as_ref(), y.as_ref()),
+            (Value::I(x), Value::F(y)) => self.test_int_float(*x, *y),
+            (Value::F(x), Value::I(y)) => self.flip().test_int_float(*y, *x),
+            _ => {
+                let x = to_f(a);
+                let y = to_f(b);
+                match self {
+                    Cmp::Lt => x < y,
+                    Cmp::Gt => x > y,
+                    Cmp::Le => x <= y,
+                    Cmp::Ge => x >= y,
+                    Cmp::Eq => x == y,
+                    Cmp::Ne => x != y,
+                }
+            }
+        }
+    }
+
+    /// Whether two whole numbers compare the way this comparison says.
+    fn test_int(self, a: i64, b: i64) -> bool {
         match self {
-            Cmp::Lt => to_f(a) < to_f(b),
-            Cmp::Gt => to_f(a) > to_f(b),
-            Cmp::Le => to_f(a) <= to_f(b),
-            Cmp::Ge => to_f(a) >= to_f(b),
-            Cmp::Eq => to_f(a) == to_f(b),
-            Cmp::Ne => to_f(a) != to_f(b),
+            Cmp::Lt => a < b,
+            Cmp::Gt => a > b,
+            Cmp::Le => a <= b,
+            Cmp::Ge => a >= b,
+            Cmp::Eq => a == b,
+            Cmp::Ne => a != b,
+        }
+    }
+
+    /// Whether two pieces of text compare the way this comparison says.
+    fn test_text(self, a: &str, b: &str) -> bool {
+        match self {
+            Cmp::Lt => a < b,
+            Cmp::Gt => a > b,
+            Cmp::Le => a <= b,
+            Cmp::Ge => a >= b,
+            Cmp::Eq => a == b,
+            Cmp::Ne => a != b,
+        }
+    }
+
+    /// Whether a whole number and a decimal compare the way this says.
+    fn test_int_float(self, a: i64, b: f64) -> bool {
+        if b.is_nan() {
+            return match self {
+                Cmp::Ne => true,
+                _ => false,
+            };
+        }
+        // a decimal that is really a whole number is compared as one, so
+        // big numbers keep their exact value
+        if b.fract() == 0.0 && b >= -(2f64.powi(63)) && b < 2f64.powi(63) {
+            return self.test_int(a, b as i64);
+        }
+        let x = a as f64;
+        match self {
+            Cmp::Lt => x < b,
+            Cmp::Gt => x > b,
+            Cmp::Le => x <= b,
+            Cmp::Ge => x >= b,
+            Cmp::Eq => x == b,
+            Cmp::Ne => x != b,
+        }
+    }
+
+    /// The same comparison with its sense turned around.
+    fn flip(self) -> Cmp {
+        match self {
+            Cmp::Lt => Cmp::Gt,
+            Cmp::Gt => Cmp::Lt,
+            Cmp::Le => Cmp::Ge,
+            Cmp::Ge => Cmp::Le,
+            Cmp::Eq => Cmp::Eq,
+            Cmp::Ne => Cmp::Ne,
         }
     }
 }
@@ -205,6 +307,44 @@ enum Op {
     Op2(Arith, usize, usize),
     /// push slot[a] <op> a whole number
     Op1c(Arith, usize, i64),
+    /// slot[dst] = slot[src]
+    Move(usize, usize),
+    /// slot[dst] = a whole number
+    Set(usize, i64),
+    /// print n values and leave nothing behind
+    PrintD(usize),
+    /// jump when slot[a] <cmp> slot[b] is false
+    JmpFalse2(Cmp, usize, usize, usize),
+    /// jump when slot[a] <cmp> slot[b] is true
+    JmpTrue2(Cmp, usize, usize, usize),
+    /// push slot[a] <cmp> a whole number
+    Cmp2c(Cmp, usize, i64),
+    /// jump when slot[a] <cmp> a whole number is false
+    JmpFalse2c(Cmp, usize, i64, usize),
+    /// jump when slot[a] <cmp> a whole number is true
+    JmpTrue2c(Cmp, usize, i64, usize),
+    /// take the next number of the iterator and put it in a slot
+    ForiStore(usize, usize),
+    /// jump to one of two places, depending on slot[a] <cmp> slot[b]
+    Jmp2(Cmp, usize, usize, usize, usize),
+    /// jump to one of two places, depending on slot[a] <cmp> a whole number
+    Jmp2c(Cmp, usize, i64, usize, usize),
+    /// add a whole number to a slot, then jump on the comparison
+    IncrJmp(Cmp, usize, usize, i64, usize, usize),
+    /// add a whole number to a slot, then jump on the comparison
+    IncrJmpc(Cmp, usize, i64, i64, usize, usize),
+    /// slot[dst] = slot[a] <op> slot[b], then jump to a line
+    SlotOpJ(Arith, usize, usize, usize, usize),
+    /// slot[dst] = slot[a] <op> a whole number, then jump to a line
+    ConstOpJ(Arith, usize, usize, i64, usize),
+    /// slot[dst] = slot[src], then jump to a line
+    MoveJ(usize, usize, usize),
+    /// slot[dst] = a whole number, then jump to a line
+    SetJ(usize, i64, usize),
+    /// pop a value into a slot, then jump to a line
+    StoreSlotJ(usize, usize),
+    /// push (slot[a] <op> a whole number) <cmp> a whole number
+    Op1cCmp(Arith, Cmp, usize, i64, i64),
     Unrec(String),
     Ret,
 }
@@ -226,7 +366,7 @@ fn fmt_value(v: &Value) -> String {
                 "False".to_string()
             }
         }
-        Value::S(s) => s.clone(),
+        Value::S(s) => s.to_string(),
         Value::R(r) => format!("range({}, {}, {})", r.start, r.stop, r.step),
         Value::N => "None".to_string(),
     }
@@ -329,7 +469,7 @@ fn convert_input(raw: &str, wanted: HoleType) -> Result<Value, String> {
                 raw
             )),
         },
-        HoleType::Str => Ok(Value::S(text.to_string())),
+        HoleType::Str => Ok(Value::S(Rc::from(text))),
     }
 }
 
@@ -468,6 +608,197 @@ fn parse_tape(text: &str) -> Result<Vec<Op>, String> {
                     .map_err(|_| "expected a whole number".to_string())?;
                 Op::Op1c(a, x, k)
             }
+            "MOVE" => {
+                let mut p = arg.split_whitespace();
+                let dst = number(p.next().unwrap_or(""), "slot")?;
+                let src = number(p.next().unwrap_or(""), "slot")?;
+                Op::Move(dst, src)
+            }
+            "SET" => {
+                let mut p = arg.split_whitespace();
+                let dst = number(p.next().unwrap_or(""), "slot")?;
+                let k = p
+                    .next()
+                    .unwrap_or("")
+                    .parse::<i64>()
+                    .map_err(|_| "expected a whole number".to_string())?;
+                Op::Set(dst, k)
+            }
+            "PRINTD" => Op::PrintD(number(arg, "count")?),
+            "JMPF2" => {
+                let mut p = arg.split_whitespace();
+                let c = Cmp::parse(p.next().unwrap_or(""))?;
+                let x = number(p.next().unwrap_or(""), "slot")?;
+                let y = number(p.next().unwrap_or(""), "slot")?;
+                let t = jump(&at, p.next().unwrap_or(""))?;
+                Op::JmpFalse2(c, x, y, t)
+            }
+            "JMPT2" => {
+                let mut p = arg.split_whitespace();
+                let c = Cmp::parse(p.next().unwrap_or(""))?;
+                let x = number(p.next().unwrap_or(""), "slot")?;
+                let y = number(p.next().unwrap_or(""), "slot")?;
+                let t = jump(&at, p.next().unwrap_or(""))?;
+                Op::JmpTrue2(c, x, y, t)
+            }
+            "CMP2C" => {
+                let mut p = arg.split_whitespace();
+                let c = Cmp::parse(p.next().unwrap_or(""))?;
+                let x = number(p.next().unwrap_or(""), "slot")?;
+                let k = p
+                    .next()
+                    .unwrap_or("")
+                    .parse::<i64>()
+                    .map_err(|_| "expected a whole number".to_string())?;
+                Op::Cmp2c(c, x, k)
+            }
+            "JMPF2C" => {
+                let mut p = arg.split_whitespace();
+                let c = Cmp::parse(p.next().unwrap_or(""))?;
+                let x = number(p.next().unwrap_or(""), "slot")?;
+                let k = p
+                    .next()
+                    .unwrap_or("")
+                    .parse::<i64>()
+                    .map_err(|_| "expected a whole number".to_string())?;
+                let t = jump(&at, p.next().unwrap_or(""))?;
+                Op::JmpFalse2c(c, x, k, t)
+            }
+            "JMPT2C" => {
+                let mut p = arg.split_whitespace();
+                let c = Cmp::parse(p.next().unwrap_or(""))?;
+                let x = number(p.next().unwrap_or(""), "slot")?;
+                let k = p
+                    .next()
+                    .unwrap_or("")
+                    .parse::<i64>()
+                    .map_err(|_| "expected a whole number".to_string())?;
+                let t = jump(&at, p.next().unwrap_or(""))?;
+                Op::JmpTrue2c(c, x, k, t)
+            }
+            "JMP2" => {
+                let mut p = arg.split_whitespace();
+                let c = Cmp::parse(p.next().unwrap_or(""))?;
+                let x = number(p.next().unwrap_or(""), "slot")?;
+                let y = number(p.next().unwrap_or(""), "slot")?;
+                let t1 = jump(&at, p.next().unwrap_or(""))?;
+                let t2 = jump(&at, p.next().unwrap_or(""))?;
+                Op::Jmp2(c, x, y, t1, t2)
+            }
+            "JMP2C" => {
+                let mut p = arg.split_whitespace();
+                let c = Cmp::parse(p.next().unwrap_or(""))?;
+                let x = number(p.next().unwrap_or(""), "slot")?;
+                let k = p
+                    .next()
+                    .unwrap_or("")
+                    .parse::<i64>()
+                    .map_err(|_| "expected a whole number".to_string())?;
+                let t1 = jump(&at, p.next().unwrap_or(""))?;
+                let t2 = jump(&at, p.next().unwrap_or(""))?;
+                Op::Jmp2c(c, x, k, t1, t2)
+            }
+            "INCRJMP" => {
+                let mut p = arg.split_whitespace();
+                let c = Cmp::parse(p.next().unwrap_or(""))?;
+                let d = number(p.next().unwrap_or(""), "slot")?;
+                let b = number(p.next().unwrap_or(""), "slot")?;
+                let k = p
+                    .next()
+                    .unwrap_or("")
+                    .parse::<i64>()
+                    .map_err(|_| "expected a whole number".to_string())?;
+                let t1 = jump(&at, p.next().unwrap_or(""))?;
+                let t2 = jump(&at, p.next().unwrap_or(""))?;
+                Op::IncrJmp(c, d, b, k, t1, t2)
+            }
+            "INCRJMPC" => {
+                let mut p = arg.split_whitespace();
+                let c = Cmp::parse(p.next().unwrap_or(""))?;
+                let d = number(p.next().unwrap_or(""), "slot")?;
+                let k = p
+                    .next()
+                    .unwrap_or("")
+                    .parse::<i64>()
+                    .map_err(|_| "expected a whole number".to_string())?;
+                let m = p
+                    .next()
+                    .unwrap_or("")
+                    .parse::<i64>()
+                    .map_err(|_| "expected a whole number".to_string())?;
+                let t1 = jump(&at, p.next().unwrap_or(""))?;
+                let t2 = jump(&at, p.next().unwrap_or(""))?;
+                Op::IncrJmpc(c, d, k, m, t1, t2)
+            }
+            "FORISTORE" => {
+                let mut p = arg.split_whitespace();
+                let s = number(p.next().unwrap_or(""), "slot")?;
+                let t = jump(&at, p.next().unwrap_or(""))?;
+                Op::ForiStore(s, t)
+            }
+            "SLOTOPJ" => {
+                let mut p = arg.split_whitespace();
+                let a = Arith::parse(p.next().unwrap_or(""))?;
+                let dst = number(p.next().unwrap_or(""), "slot")?;
+                let x = number(p.next().unwrap_or(""), "slot")?;
+                let y = number(p.next().unwrap_or(""), "slot")?;
+                let t = jump(&at, p.next().unwrap_or(""))?;
+                Op::SlotOpJ(a, dst, x, y, t)
+            }
+            "CONSTOPJ" => {
+                let mut p = arg.split_whitespace();
+                let a = Arith::parse(p.next().unwrap_or(""))?;
+                let dst = number(p.next().unwrap_or(""), "slot")?;
+                let x = number(p.next().unwrap_or(""), "slot")?;
+                let k = p
+                    .next()
+                    .unwrap_or("")
+                    .parse::<i64>()
+                    .map_err(|_| "expected a whole number".to_string())?;
+                let t = jump(&at, p.next().unwrap_or(""))?;
+                Op::ConstOpJ(a, dst, x, k, t)
+            }
+            "MOVEJ" => {
+                let mut p = arg.split_whitespace();
+                let dst = number(p.next().unwrap_or(""), "slot")?;
+                let src = number(p.next().unwrap_or(""), "slot")?;
+                let t = jump(&at, p.next().unwrap_or(""))?;
+                Op::MoveJ(dst, src, t)
+            }
+            "SETJ" => {
+                let mut p = arg.split_whitespace();
+                let dst = number(p.next().unwrap_or(""), "slot")?;
+                let k = p
+                    .next()
+                    .unwrap_or("")
+                    .parse::<i64>()
+                    .map_err(|_| "expected a whole number".to_string())?;
+                let t = jump(&at, p.next().unwrap_or(""))?;
+                Op::SetJ(dst, k, t)
+            }
+            "STOREDJ" => {
+                let mut p = arg.split_whitespace();
+                let s = number(p.next().unwrap_or(""), "slot")?;
+                let t = jump(&at, p.next().unwrap_or(""))?;
+                Op::StoreSlotJ(s, t)
+            }
+            "OP1CCMP" => {
+                let mut p = arg.split_whitespace();
+                let a = Arith::parse(p.next().unwrap_or(""))?;
+                let c = Cmp::parse(p.next().unwrap_or(""))?;
+                let x = number(p.next().unwrap_or(""), "slot")?;
+                let k = p
+                    .next()
+                    .unwrap_or("")
+                    .parse::<i64>()
+                    .map_err(|_| "expected a whole number".to_string())?;
+                let m = p
+                    .next()
+                    .unwrap_or("")
+                    .parse::<i64>()
+                    .map_err(|_| "expected a whole number".to_string())?;
+                Op::Op1cCmp(a, c, x, k, m)
+            }
             "UNREC" => Op::Unrec(arg.clone()),
             "RET" => Op::Ret,
             other => return Err(format!("unknown instruction {:?}", other)),
@@ -505,7 +836,7 @@ fn parse_const(arg: &str) -> Result<Value, String> {
                 .map_err(|_| format!("bad decimal {:?}", v))?,
         ),
         "b" => Value::B(v == "1"),
-        "s" => Value::S(hex_decode(v)),
+        "s" => Value::S(Rc::from(hex_decode(v))),
         "n" => Value::N,
         other => return Err(format!("unknown constant type {:?}", other)),
     })
@@ -690,7 +1021,7 @@ fn main() {
                 // ---- the hole, and the gate in front of it ----
                 // The prompt sits on the stack as a string.
                 let prompt = match stack.pop() {
-                    Some(Value::S(s)) => s,
+                    Some(Value::S(s)) => s.to_string(),
                     Some(other) => fmt_value(&other),
                     None => String::new(),
                 };
@@ -725,7 +1056,7 @@ fn main() {
             }
             Op::ToInt => {
                 let raw = match stack.pop() {
-                    Some(Value::S(s)) => s,
+                    Some(Value::S(s)) => s.to_string(),
                     Some(other) => fmt_value(&other),
                     None => String::new(),
                 };
@@ -740,7 +1071,7 @@ fn main() {
             }
             Op::ToFloat => {
                 let raw = match stack.pop() {
-                    Some(Value::S(s)) => s,
+                    Some(Value::S(s)) => s.to_string(),
                     Some(other) => fmt_value(&other),
                     None => String::new(),
                 };
@@ -789,7 +1120,7 @@ fn main() {
                         }
                     }
                 };
-                stack.push(Value::R(r));
+                stack.push(Value::R(Box::new(r)));
             }
             Op::Iter => {
                 let v = stack.pop().unwrap_or(Value::N);
@@ -805,21 +1136,42 @@ fn main() {
                     }
                 }
             }
-            Op::ForIter(target) => {
-                let r = match stack.last() {
-                    Some(Value::R(r)) => r.clone(),
+            Op::ForiStore(slot, target) => {
+                // The next number of the iterator goes straight into the
+                // slot, so it never has to travel through the stack. The
+                // iterator itself is walked where it lies: copying it
+                // would mean a fresh piece of memory on every round.
+                let next = match stack.last_mut() {
+                    Some(Value::R(r)) => r.take_next(),
                     _ => {
                         eprintln!("[engine] only a range can be looped over");
                         std::process::exit(2);
                     }
                 };
-                match r.next_value() {
+                match next {
                     Some(x) => {
-                        let step = r.step;
-                        let n = stack.len();
-                        if let Some(Value::R(r2)) = stack.get_mut(n - 1) {
-                            r2.pos += step;
+                        if let Some(s) = slots.get_mut(*slot) {
+                            *s = Value::I(x);
                         }
+                    }
+                    None => {
+                        stack.pop();
+                        stack.push(Value::N);
+                        pc = *target;
+                        continue;
+                    }
+                }
+            }
+            Op::ForIter(target) => {
+                let next = match stack.last_mut() {
+                    Some(Value::R(r)) => r.take_next(),
+                    _ => {
+                        eprintln!("[engine] only a range can be looped over");
+                        std::process::exit(2);
+                    }
+                };
+                match next {
+                    Some(x) => {
                         stack.push(Value::I(x));
                     }
                     None => {
@@ -832,49 +1184,346 @@ fn main() {
                 }
             }
             Op::SlotOp(a, dst, x, y) => {
-                let xv = slots.get(*x).cloned().unwrap_or(Value::N);
-                let yv = slots.get(*y).cloned().unwrap_or(Value::N);
-                if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && to_f(&yv) == 0.0 {
-                    eprintln!("[engine] division by zero");
-                    std::process::exit(2);
-                }
-                let r = a.apply(&xv, &yv);
+                // The two values are read, not copied. A loop does this
+                // millions of times, and copying a value costs more than
+                // the arithmetic itself.
+                let r = match (slots.get(*x), slots.get(*y)) {
+                    (Some(Value::I(p)), Some(Value::I(q))) => {
+                        if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && *q == 0 {
+                            eprintln!("[engine] division by zero");
+                            std::process::exit(2);
+                        }
+                        a.apply_int(*p, *q)
+                    }
+                    (Some(xv), Some(yv)) => {
+                        if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && to_f(yv) == 0.0
+                        {
+                            eprintln!("[engine] division by zero");
+                            std::process::exit(2);
+                        }
+                        a.apply(xv, yv)
+                    }
+                    _ => {
+                        let xv = slots.get(*x).cloned().unwrap_or(Value::N);
+                        let yv = slots.get(*y).cloned().unwrap_or(Value::N);
+                        a.apply(&xv, &yv)
+                    }
+                };
                 if let Some(slot) = slots.get_mut(*dst) {
                     *slot = r;
                 }
             }
             Op::ConstOp(a, dst, x, k) => {
-                let xv = slots.get(*x).cloned().unwrap_or(Value::N);
-                if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && *k == 0 {
-                    eprintln!("[engine] division by zero");
-                    std::process::exit(2);
-                }
-                let r = a.apply(&xv, &Value::I(*k));
+                let r = match slots.get(*x) {
+                    Some(Value::I(p)) => {
+                        if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && *k == 0 {
+                            eprintln!("[engine] division by zero");
+                            std::process::exit(2);
+                        }
+                        a.apply_int(*p, *k)
+                    }
+                    Some(xv) => {
+                        if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && *k == 0 {
+                            eprintln!("[engine] division by zero");
+                            std::process::exit(2);
+                        }
+                        a.apply(xv, &Value::I(*k))
+                    }
+                    None => a.apply(&Value::N, &Value::I(*k)),
+                };
                 if let Some(slot) = slots.get_mut(*dst) {
                     *slot = r;
                 }
             }
+            Op::Cmp2c(c, x, k) => {
+                let r = match slots.get(*x) {
+                    Some(Value::I(p)) => c.test_int(*p, *k),
+                    Some(xv) => c.test(xv, &Value::I(*k)),
+                    None => c.test(&Value::N, &Value::I(*k)),
+                };
+                stack.push(Value::B(r));
+            }
+            Op::JmpFalse2c(c, x, k, target) => {
+                let holds = match slots.get(*x) {
+                    Some(Value::I(p)) => c.test_int(*p, *k),
+                    Some(xv) => c.test(xv, &Value::I(*k)),
+                    None => c.test(&Value::N, &Value::I(*k)),
+                };
+                if !holds {
+                    pc = *target;
+                    continue;
+                }
+            }
+            Op::JmpTrue2c(c, x, k, target) => {
+                let holds = match slots.get(*x) {
+                    Some(Value::I(p)) => c.test_int(*p, *k),
+                    Some(xv) => c.test(xv, &Value::I(*k)),
+                    None => c.test(&Value::N, &Value::I(*k)),
+                };
+                if holds {
+                    pc = *target;
+                    continue;
+                }
+            }
+            Op::Jmp2(c, x, y, t1, t2) => {
+                let holds = match (slots.get(*x), slots.get(*y)) {
+                    (Some(Value::I(p)), Some(Value::I(q))) => c.test_int(*p, *q),
+                    (Some(xv), Some(yv)) => c.test(xv, yv),
+                    _ => c.test(&Value::N, &Value::N),
+                };
+                pc = if holds { *t1 } else { *t2 };
+                continue;
+            }
+            Op::Jmp2c(c, x, k, t1, t2) => {
+                let holds = match slots.get(*x) {
+                    Some(Value::I(p)) => c.test_int(*p, *k),
+                    Some(xv) => c.test(xv, &Value::I(*k)),
+                    None => c.test(&Value::N, &Value::I(*k)),
+                };
+                pc = if holds { *t1 } else { *t2 };
+                continue;
+            }
+            Op::IncrJmp(c, d, b, k, t1, t2) => {
+                // The counter goes up and the comparison follows in one go,
+                // so a loop that counts is one instruction per round.
+                let r = match slots.get(*d) {
+                    Some(Value::I(p)) => Value::I(p + k),
+                    Some(xv) => Arith::Add.apply(xv, &Value::I(*k)),
+                    None => Value::N,
+                };
+                if let Some(s) = slots.get_mut(*d) {
+                    *s = r;
+                }
+                let holds = match (slots.get(*d), slots.get(*b)) {
+                    (Some(Value::I(p)), Some(Value::I(q))) => c.test_int(*p, *q),
+                    (Some(xv), Some(yv)) => c.test(xv, yv),
+                    _ => c.test(&Value::N, &Value::N),
+                };
+                pc = if holds { *t1 } else { *t2 };
+                continue;
+            }
+            Op::IncrJmpc(c, d, k, m, t1, t2) => {
+                let r = match slots.get(*d) {
+                    Some(Value::I(p)) => Value::I(p + k),
+                    Some(xv) => Arith::Add.apply(xv, &Value::I(*k)),
+                    None => Value::N,
+                };
+                if let Some(s) = slots.get_mut(*d) {
+                    *s = r;
+                }
+                let holds = match slots.get(*d) {
+                    Some(Value::I(p)) => c.test_int(*p, *m),
+                    Some(xv) => c.test(xv, &Value::I(*m)),
+                    None => c.test(&Value::N, &Value::I(*m)),
+                };
+                pc = if holds { *t1 } else { *t2 };
+                continue;
+            }
             Op::Cmp2(c, x, y) => {
-                let xv = slots.get(*x).cloned().unwrap_or(Value::N);
-                let yv = slots.get(*y).cloned().unwrap_or(Value::N);
-                stack.push(Value::B(c.test(&xv, &yv)));
+                let r = match (slots.get(*x), slots.get(*y)) {
+                    (Some(Value::I(p)), Some(Value::I(q))) => c.test_int(*p, *q),
+                    (Some(xv), Some(yv)) => c.test(xv, yv),
+                    _ => c.test(&Value::N, &Value::N),
+                };
+                stack.push(Value::B(r));
             }
             Op::Op2(a, x, y) => {
-                let xv = slots.get(*x).cloned().unwrap_or(Value::N);
-                let yv = slots.get(*y).cloned().unwrap_or(Value::N);
-                if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && to_f(&yv) == 0.0 {
-                    eprintln!("[engine] division by zero");
-                    std::process::exit(2);
-                }
-                stack.push(a.apply(&xv, &yv));
+                let r = match (slots.get(*x), slots.get(*y)) {
+                    (Some(Value::I(p)), Some(Value::I(q))) => {
+                        if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && *q == 0 {
+                            eprintln!("[engine] division by zero");
+                            std::process::exit(2);
+                        }
+                        a.apply_int(*p, *q)
+                    }
+                    (Some(xv), Some(yv)) => {
+                        if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && to_f(yv) == 0.0
+                        {
+                            eprintln!("[engine] division by zero");
+                            std::process::exit(2);
+                        }
+                        a.apply(xv, yv)
+                    }
+                    _ => {
+                        let xv = slots.get(*x).cloned().unwrap_or(Value::N);
+                        let yv = slots.get(*y).cloned().unwrap_or(Value::N);
+                        a.apply(&xv, &yv)
+                    }
+                };
+                stack.push(r);
             }
             Op::Op1c(a, x, k) => {
-                let xv = slots.get(*x).cloned().unwrap_or(Value::N);
-                if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && *k == 0 {
-                    eprintln!("[engine] division by zero");
-                    std::process::exit(2);
+                let r = match slots.get(*x) {
+                    Some(Value::I(p)) => {
+                        if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && *k == 0 {
+                            eprintln!("[engine] division by zero");
+                            std::process::exit(2);
+                        }
+                        a.apply_int(*p, *k)
+                    }
+                    Some(xv) => {
+                        if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && *k == 0 {
+                            eprintln!("[engine] division by zero");
+                            std::process::exit(2);
+                        }
+                        a.apply(xv, &Value::I(*k))
+                    }
+                    None => a.apply(&Value::N, &Value::I(*k)),
+                };
+                stack.push(r);
+            }
+            Op::Move(dst, src) => {
+                let v = match slots.get(*src) {
+                    Some(v) => v.clone(),
+                    None => Value::N,
+                };
+                if let Some(slot) = slots.get_mut(*dst) {
+                    *slot = v;
                 }
-                stack.push(a.apply(&xv, &Value::I(*k)));
+            }
+            Op::Set(dst, k) => {
+                if let Some(slot) = slots.get_mut(*dst) {
+                    *slot = Value::I(*k);
+                }
+            }
+            Op::SlotOpJ(a, dst, x, y, target) => {
+                // The work, and then the jump to the next round, in one go.
+                let r = match (slots.get(*x), slots.get(*y)) {
+                    (Some(Value::I(p)), Some(Value::I(q))) => {
+                        if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && *q == 0 {
+                            eprintln!("[engine] division by zero");
+                            std::process::exit(2);
+                        }
+                        a.apply_int(*p, *q)
+                    }
+                    (Some(xv), Some(yv)) => {
+                        if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && to_f(yv) == 0.0
+                        {
+                            eprintln!("[engine] division by zero");
+                            std::process::exit(2);
+                        }
+                        a.apply(xv, yv)
+                    }
+                    _ => {
+                        let xv = slots.get(*x).cloned().unwrap_or(Value::N);
+                        let yv = slots.get(*y).cloned().unwrap_or(Value::N);
+                        a.apply(&xv, &yv)
+                    }
+                };
+                if let Some(slot) = slots.get_mut(*dst) {
+                    *slot = r;
+                }
+                pc = *target;
+                continue;
+            }
+            Op::ConstOpJ(a, dst, x, k, target) => {
+                let r = match slots.get(*x) {
+                    Some(Value::I(p)) => {
+                        if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && *k == 0 {
+                            eprintln!("[engine] division by zero");
+                            std::process::exit(2);
+                        }
+                        a.apply_int(*p, *k)
+                    }
+                    Some(xv) => {
+                        if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && *k == 0 {
+                            eprintln!("[engine] division by zero");
+                            std::process::exit(2);
+                        }
+                        a.apply(xv, &Value::I(*k))
+                    }
+                    None => a.apply(&Value::N, &Value::I(*k)),
+                };
+                if let Some(slot) = slots.get_mut(*dst) {
+                    *slot = r;
+                }
+                pc = *target;
+                continue;
+            }
+            Op::MoveJ(dst, src, target) => {
+                let v = match slots.get(*src) {
+                    Some(v) => v.clone(),
+                    None => Value::N,
+                };
+                if let Some(slot) = slots.get_mut(*dst) {
+                    *slot = v;
+                }
+                pc = *target;
+                continue;
+            }
+            Op::SetJ(dst, k, target) => {
+                if let Some(slot) = slots.get_mut(*dst) {
+                    *slot = Value::I(*k);
+                }
+                pc = *target;
+                continue;
+            }
+            Op::StoreSlotJ(i, target) => {
+                let v = stack.pop().unwrap_or(Value::N);
+                if let Some(slot) = slots.get_mut(*i) {
+                    *slot = v;
+                }
+                pc = *target;
+                continue;
+            }
+            Op::Op1cCmp(a, c, x, k, m) => {
+                // A whole number is worked out and compared with another
+                // whole number, without going through the stack twice.
+                let v = match slots.get(*x) {
+                    Some(Value::I(p)) => {
+                        if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && *k == 0 {
+                            eprintln!("[engine] division by zero");
+                            std::process::exit(2);
+                        }
+                        a.apply_int(*p, *k)
+                    }
+                    Some(xv) => {
+                        if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && *k == 0 {
+                            eprintln!("[engine] division by zero");
+                            std::process::exit(2);
+                        }
+                        a.apply(xv, &Value::I(*k))
+                    }
+                    None => a.apply(&Value::N, &Value::I(*k)),
+                };
+                let holds = match v {
+                    Value::I(p) => c.test_int(p, *m),
+                    Value::F(f) => c.flip().test_int_float(*m, f),
+                    other => c.test(&other, &Value::I(*m)),
+                };
+                stack.push(Value::B(holds));
+            }
+            Op::PrintD(n) => {
+                let mut vals = Vec::new();
+                for _ in 0..*n {
+                    vals.push(stack.pop().unwrap_or(Value::N));
+                }
+                vals.reverse();
+                let s: Vec<String> = vals.iter().map(fmt_value).collect();
+                print!("{}{}", s.join(" "), line_ending());
+                let _ = io::stdout().flush();
+            }
+            Op::JmpFalse2(c, x, y, target) => {
+                let holds = match (slots.get(*x), slots.get(*y)) {
+                    (Some(Value::I(p)), Some(Value::I(q))) => c.test_int(*p, *q),
+                    (Some(xv), Some(yv)) => c.test(xv, yv),
+                    _ => c.test(&Value::N, &Value::N),
+                };
+                if !holds {
+                    pc = *target;
+                    continue;
+                }
+            }
+            Op::JmpTrue2(c, x, y, target) => {
+                let holds = match (slots.get(*x), slots.get(*y)) {
+                    (Some(Value::I(p)), Some(Value::I(q))) => c.test_int(*p, *q),
+                    (Some(xv), Some(yv)) => c.test(xv, yv),
+                    _ => c.test(&Value::N, &Value::N),
+                };
+                if holds {
+                    pc = *target;
+                    continue;
+                }
             }
             Op::Jmp(target) => {
                 pc = *target;
@@ -1112,6 +1761,30 @@ mod tests {
         let prog = parse_tape(tape).unwrap();
         assert!(matches!(prog[1], Op::Op2(Arith::Add, 1, 2)));
         assert!(matches!(prog[2], Op::Op1c(Arith::Add, 1, 5)));
+    }
+
+    #[test]
+    fn the_short_instructions_are_parsed() {
+        let tape = "SLOTS 2\nMOVE 1 0\nSET 1 5\nPRINTD 2\nJMPF2 < 1 0 7\nJMPT2 < 1 0 6\nRET\n";
+        let prog = parse_tape(tape).unwrap();
+        assert!(matches!(prog[1], Op::Move(1, 0)));
+        assert!(matches!(prog[2], Op::Set(1, 5)));
+        assert!(matches!(prog[3], Op::PrintD(2)));
+        // the jumps point at instructions, not at lines of text
+        assert!(matches!(prog[4], Op::JmpFalse2(Cmp::Lt, 1, 0, 6)));
+        assert!(matches!(prog[5], Op::JmpTrue2(Cmp::Lt, 1, 0, 5)));
+    }
+
+    #[test]
+    fn an_instruction_can_carry_a_jump() {
+        let tape = "SLOTS 2\nSLOTOPJ + 1 0 1 8\nCONSTOPJ + 1 0 5 8\nMOVEJ 1 0 8\nSETJ 1 5 8\nSTOREDJ 1 8\nOP1CCMP % == 0 2 0\nRET\n";
+        let prog = parse_tape(tape).unwrap();
+        assert!(matches!(prog[1], Op::SlotOpJ(Arith::Add, 1, 0, 1, 7)));
+        assert!(matches!(prog[2], Op::ConstOpJ(Arith::Add, 1, 0, 5, 7)));
+        assert!(matches!(prog[3], Op::MoveJ(1, 0, 7)));
+        assert!(matches!(prog[4], Op::SetJ(1, 5, 7)));
+        assert!(matches!(prog[5], Op::StoreSlotJ(1, 7)));
+        assert!(matches!(prog[6], Op::Op1cCmp(Arith::Mod, Cmp::Eq, 0, 2, 0)));
     }
 
     #[test]

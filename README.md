@@ -187,8 +187,9 @@ interpreter to warm up.
 
 | load | Python | tapehole | |
 |---|---|---|---|
-| a small script | 0.045 s | 0.006 s | 7.1x quicker |
-| a tight loop, 20 million rounds | 0.746 s | 0.496 s | 1.5x quicker |
+| a small script | 0.043 s | 0.007 s | 5.9x quicker |
+| a tight loop, 20 million rounds | 0.737 s | 0.176 s | 4.2x quicker |
+| a for loop, 20 million rounds | 0.515 s | 0.149 s | 3.5x quicker |
 
 `python scripts/bench.py` runs this on your own machine.
 
@@ -198,14 +199,14 @@ Numbers from this repository's own CI:
 
 | | |
 |---|---|
-| Executable size | about 225 KB |
+| Executable size | about 255 KB |
 | `python`, `PYTHONHOME`, `libpython`, `site-packages` in the binary | 0 |
 | Output against the original program | byte-identical, line endings and UTF-8 included |
 | Runs from an unrelated working directory | yes |
 | Runs with `PATH` reduced to `C:\Windows\System32` | yes |
 | Bad input | blocked, exit code `2` |
 | Loop count and branch follow the answer | yes |
-| Speed against the original program | 1.5x to 7x quicker |
+| Speed against the original program | 3x to 6x quicker |
 | Tape size when the loop runs longer | unchanged |
 
 Line endings follow the platform the way Python's own `print` does, CRLF on Windows and LF on Linux and macOS. That is what keeps the output identical everywhere rather than on one operating system.

@@ -497,8 +497,7 @@ class Program:
                 pass
         order = self._layout()
 
-        ops = []
-        start = {}
+        prepared = []
         for n, b in enumerate(order):
             lines = []
             try:
@@ -516,7 +515,14 @@ class Program:
                 nxt = order[n + 1] if n + 1 < len(order) else None
                 if nxt is None or nxt.id != expect.id:
                     lines.append("JMP @%d" % expect.id)
-            lines = peephole(lines)
+            prepared.append((b, peephole(lines)))
+
+        prepared = self._fold_counter(prepared)
+        prepared = self._fold_loop_back(prepared)
+
+        ops = []
+        start = {}
+        for b, lines in prepared:
             start[b.id] = len(ops) + 2      # line 1 is the SLOTS header
             ops.extend(lines)
 
@@ -526,6 +532,129 @@ class Program:
         text = "\n".join(re.sub(r"@(\d+)", patch, ln) for ln in ops)
         head = "SLOTS %d" % self.nvars
         return head + "\n" + text + "\n", order, ops
+
+    def _fold_counter(self, prepared):
+        """Fold a counter and the comparison that follows it.
+
+        A loop that counts does two things at the end of every round: it
+        goes up by one, and it looks at the counter to decide whether to
+        go round again. The engine can do both in one instruction, so
+        every round of such a loop is one instruction.
+        """
+        # how many places point at each block
+        refs = {}
+        for b in self.blocks:
+            for other in (b.target, b.fall):
+                if other is not None:
+                    refs[other.id] = refs.get(other.id, 0) + 1
+
+        out = []
+        i = 0
+        while i < len(prepared):
+            b, lines = prepared[i]
+            folded = None
+            if i + 1 < len(prepared) and len(lines) >= 2:
+                nxt_lines = prepared[i + 1][1]
+                back = None
+                if len(nxt_lines) == 1:
+                    parts = nxt_lines[0].split()
+                    if len(parts) == 2 and parts[0] == "JMP":
+                        back = parts[1]
+                check = lines[-1].split()
+                counter = lines[-2].split()
+                # a counter goes up by a whole number, then the loop looks
+                # at that same counter to decide whether to go round again
+                if (back is not None and len(check) == 5
+                        and check[0] in ("JMPF2", "JMPT2", "JMPF2C",
+                                         "JMPT2C")
+                        and len(counter) == 5 and counter[0] == "CONSTOP"
+                        and counter[1] == "+" and counter[2] == counter[3]
+                        and check[2] == counter[2]
+                        and refs.get(prepared[i + 1][0].id, 0) == 1):
+                    slot = counter[2]
+                    step = counter[4]
+                    if check[0] == "JMPF2":
+                        folded = "INCRJMP %s %s %s %s %s %s" % (
+                            check[1], slot, check[3], step, back, check[4])
+                    elif check[0] == "JMPT2":
+                        folded = "INCRJMP %s %s %s %s %s %s" % (
+                            check[1], slot, check[3], step, check[4], back)
+                    elif check[0] == "JMPF2C":
+                        folded = "INCRJMPC %s %s %s %s %s %s" % (
+                            check[1], slot, step, check[3], back, check[4])
+                    elif check[0] == "JMPT2C":
+                        folded = "INCRJMPC %s %s %s %s %s %s" % (
+                            check[1], slot, step, check[3], check[4], back)
+            if folded is not None:
+                out.append((b, lines[:-2] + [folded]))
+                i += 2
+                continue
+            out.append((b, lines))
+            i += 1
+        return out
+
+    def _fold_loop_back(self, prepared):
+        """Fold the jump at the end of a loop into the check before it.
+
+        A loop ends with a check and a jump back to the top. The engine can
+        do both in one instruction, so the jump is written into the check
+        and the block that held nothing else is dropped. Every round of the
+        loop is one instruction shorter.
+        """
+        # how many places point at each block
+        refs = {}
+        for b in self.blocks:
+            for other in (b.target, b.fall):
+                if other is not None:
+                    refs[other.id] = refs.get(other.id, 0) + 1
+
+        out = []
+        i = 0
+        while i < len(prepared):
+            b, lines = prepared[i]
+            folded = None
+            if i + 1 < len(prepared):
+                nb, nlines = prepared[i + 1]
+                if (len(lines) and len(nlines) == 1
+                        and nlines[0].startswith("JMP @")
+                        and nb.kind == "jump"
+                        and refs.get(nb.id, 0) == 1):
+                    back = nlines[0].split()[1]
+                    last = lines[-1].split()
+                    # a check that jumps when the answer is false, or true
+                    if last[0] in ("JMPF2", "JMPT2") and len(last) == 5:
+                        if last[0] == "JMPF2":
+                            folded = "JMP2 %s %s %s %s %s" % (
+                                last[1], last[2], last[3], back, last[4])
+                        else:
+                            folded = "JMP2 %s %s %s %s %s" % (
+                                last[1], last[2], last[3], last[4], back)
+                    elif last[0] in ("JMPF2C", "JMPT2C") and len(last) == 5:
+                        if last[0] == "JMPF2C":
+                            folded = "JMP2C %s %s %s %s %s" % (
+                                last[1], last[2], last[3], back, last[4])
+                        else:
+                            folded = "JMP2C %s %s %s %s %s" % (
+                                last[1], last[2], last[3], last[4], back)
+            if folded is not None:
+                out.append((b, lines[:-1] + [folded]))
+                i += 2
+                continue
+            # the next number of a range goes straight into its slot, so
+            # the value never has to travel through the stack
+            if (i + 1 < len(prepared) and len(lines) == 1
+                    and lines[0].startswith("FORITER ")
+                    and len(prepared[i + 1][1]) >= 1
+                    and prepared[i + 1][1][0].startswith("STORED")):
+                nb, nlines = prepared[i + 1]
+                slot = nlines[0].split()[1]
+                out.append((b, ["FORISTORE %s %s" % (slot, lines[0].split()[1])]))
+                out.append((nb, nlines[1:]))
+                i += 2
+                continue
+            out.append((b, lines))
+            i += 1
+        return out
 
     def _fall_target(self, b):
         """The block that runs next when nothing jumps."""
@@ -685,6 +814,17 @@ class Program:
         return [const_line(self.const_val[i])]
 
 
+# Instructions that write a slot and can carry a jump with them. A loop
+# that ends with one of these does not need a separate jump instruction.
+JUMPABLE = {
+    "SLOTOP": "SLOTOPJ",
+    "CONSTOP": "CONSTOPJ",
+    "MOVE": "MOVEJ",
+    "SET": "SETJ",
+    "STORED": "STOREDJ",
+}
+
+
 def peephole(lines):
     """Fuse common sequences into single instructions.
 
@@ -697,6 +837,15 @@ def peephole(lines):
     n = len(lines)
     while i < n:
         ln = lines[i]
+        # a jump straight after an instruction that writes a slot: the two
+        # are one instruction, so a loop that ends this way is one shorter
+        if ln.startswith("JMP ") and out:
+            prev = out[-1].split()
+            if prev[0] in JUMPABLE:
+                out[-1] = "%s %s %s" % (
+                    JUMPABLE[prev[0]], " ".join(prev[1:]), ln.split()[1])
+                i += 1
+                continue
         # slot = slot <op> slot
         if (i + 3 < n and ln.startswith("LOADD ")
                 and lines[i + 1].startswith("LOADD ")
@@ -717,13 +866,73 @@ def peephole(lines):
                 ln.split()[1], lines[i + 1].split()[2]))
             i += 4
             continue
-        # a comparison between two slots
+        # a comparison between a slot and a whole number
+        if (i + 2 < n and ln.startswith("LOADD ")
+                and lines[i + 1].startswith("C i ")
+                and lines[i + 2].startswith("CMP ")):
+            cmp_op = lines[i + 2].split()[1]
+            slot = ln.split()[1]
+            k = lines[i + 1].split()[2]
+            if (i + 3 < n and (lines[i + 3].startswith("JMPF ")
+                               or lines[i + 3].startswith("JMPT "))):
+                kind = lines[i + 3].split()[0]
+                out.append("%s2C %s %s %s %s" % (
+                    kind, cmp_op, slot, k, lines[i + 3].split()[1]))
+                i += 4
+                continue
+            out.append("CMP2C %s %s %s" % (cmp_op, slot, k))
+            i += 3
+            continue
+        # a comparison between two slots, and the answer decides a jump
         if (i + 2 < n and ln.startswith("LOADD ")
                 and lines[i + 1].startswith("LOADD ")
                 and lines[i + 2].startswith("CMP ")):
-            out.append("CMP2 %s %s %s" % (
-                lines[i + 2].split()[1], ln.split()[1],
-                lines[i + 1].split()[1]))
+            cmp_op = lines[i + 2].split()[1]
+            first = ln.split()[1]
+            second = lines[i + 1].split()[1]
+            if (i + 3 < n and (lines[i + 3].startswith("JMPF ")
+                               or lines[i + 3].startswith("JMPT "))):
+                # the comparison and the jump in one instruction
+                kind = lines[i + 3].split()[0]
+                out.append("%s2 %s %s %s %s" % (
+                    kind, cmp_op, first, second, lines[i + 3].split()[1]))
+                i += 4
+                continue
+            out.append("CMP2 %s %s %s" % (cmp_op, first, second))
+            i += 3
+            continue
+        # slot = slot, a plain move
+        if (i + 1 < n and ln.startswith("LOADD ")
+                and lines[i + 1].startswith("STORED ")):
+            dst = lines[i + 1].split()[1]
+            src = ln.split()[1]
+            if dst != src:
+                out.append("MOVE %s %s" % (dst, src))
+            i += 2
+            continue
+        # slot = a whole number
+        if (i + 1 < n and ln.startswith("C i ")
+                and lines[i + 1].startswith("STORED ")):
+            out.append("SET %s %s" % (lines[i + 1].split()[1],
+                                      ln.split()[2]))
+            i += 2
+            continue
+        # a print, and the None it leaves behind
+        if (i + 1 < n and ln.startswith("PRINT ")
+                and lines[i + 1] == "P"):
+            out.append("PRINTD %s" % ln.split()[1])
+            i += 2
+            continue
+        # the return value, thrown away
+        if (i + 1 < n and ln == "P" and lines[i + 1] == "RET"):
+            out.append("RET")
+            i += 2
+            continue
+        # a value loaded for a return nobody reads
+        if (i + 1 < n and ln.startswith("LOADD ")
+                and lines[i + 1] == "P" and i + 2 < n
+                and lines[i + 2] == "RET"):
+            out.append("RET")
             i += 3
             continue
         # slot <op> slot, the result left on the stack
@@ -734,6 +943,18 @@ def peephole(lines):
                 lines[i + 2].split()[1], ln.split()[1],
                 lines[i + 1].split()[1]))
             i += 3
+            continue
+        # slot <op> a whole number, and then compared with a whole number
+        if (i + 4 < n and ln.startswith("LOADD ")
+                and lines[i + 1].startswith("C i ")
+                and lines[i + 2].startswith("OP ")
+                and lines[i + 3].startswith("C i ")
+                and lines[i + 4].startswith("CMP ")):
+            out.append("OP1CCMP %s %s %s %s %s" % (
+                lines[i + 2].split()[1], lines[i + 4].split()[1],
+                ln.split()[1], lines[i + 1].split()[2],
+                lines[i + 3].split()[2]))
+            i += 5
             continue
         # slot <op> a whole number, the result left on the stack
         if (i + 2 < n and ln.startswith("LOADD ")

@@ -58,8 +58,9 @@ included. CI checks that on Windows, Linux and macOS.
 
 It is also quicker than the Python it came from, which I did not expect:
 
-  a small script   0.045 s against 0.006 s
-  a tight loop     0.746 s against 0.496 s
+  a small script   0.043 s against 0.007 s
+  a tight loop     0.737 s against 0.176 s
+  a for loop       0.515 s against 0.149 s
 
 The control flow is not frozen either. A while loop is written down once and
 the recording says where to jump, so the number of rounds and the branch
@@ -161,7 +162,7 @@ Repo: https://github.com/jincheng3870682453-hash/tapehole
 Same body, but open with the Rust side:
 
 ```text
-The engine is about 700 lines of dependency-free Rust. It walks a plain-text
+The engine is about 1,800 lines of dependency-free Rust. It walks a plain-text
 tape of instructions with a program counter, so a jump in the tape is a jump
 in the program rather than a loop written out again and again. At the INPUT
 instruction it reads a line, and at TOINT / TOFLOAT it parses the value in
