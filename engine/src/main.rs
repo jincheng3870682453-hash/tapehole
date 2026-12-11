@@ -19,6 +19,80 @@ use std::fs;
 use std::io::{self, Write};
 use std::rc::Rc;
 
+/// Asking the console about itself, on Windows.
+///
+/// The console a program is given tells how the program was started: a
+/// console that was made for one program alone means it was opened from
+/// the file manager, and a console the shell is part of means it was
+/// typed at a prompt.
+#[cfg(windows)]
+mod console {
+    use core::ffi::c_void;
+
+    unsafe extern "system" {
+        fn GetStdHandle(which: u32) -> *mut c_void;
+        fn GetFileType(handle: *mut c_void) -> u32;
+        fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
+    }
+
+    const STD_INPUT_HANDLE: u32 = 0xFFFF_FFF6;
+    const FILE_TYPE_CHAR: u32 = 0x0002;
+
+    /// Whether what the program reads is a terminal.
+    pub fn reads_from_a_terminal() -> bool {
+        unsafe { GetFileType(GetStdHandle(STD_INPUT_HANDLE)) == FILE_TYPE_CHAR }
+    }
+
+    /// How many programs share the console this one sits in.
+    pub fn programs_in_the_console() -> u32 {
+        let mut list = [0u32; 8];
+        unsafe { GetConsoleProcessList(list.as_mut_ptr(), list.len() as u32) }
+    }
+}
+
+#[cfg(not(windows))]
+mod console {
+    pub fn reads_from_a_terminal() -> bool {
+        false
+    }
+
+    pub fn programs_in_the_console() -> u32 {
+        0
+    }
+}
+
+/// Whether the program was opened by double-clicking it.
+///
+/// A terminal that is read from, and a console that holds this program
+/// alone, together mean the file manager made a window for the program
+/// and nothing else is in it.
+fn opened_from_the_desktop() -> bool {
+    console::reads_from_a_terminal() && console::programs_in_the_console() == 1
+}
+
+/// Keeps the window open so that the last words stay on screen.
+///
+/// A program that was started from a prompt leaves as soon as it is done.
+/// A program that was opened by double-clicking would take its window with
+/// it, so the window is held until someone presses Enter.
+fn hold_the_window() {
+    if !opened_from_the_desktop() {
+        return;
+    }
+    print!("{}{}", line_ending(), "press Enter to close");
+    let _ = io::stdout().flush();
+    let mut line = String::new();
+    let _ = io::stdin().read_line(&mut line);
+    print!("{}", line_ending());
+    let _ = io::stdout().flush();
+}
+
+/// Ends the program, holding the window open when it has to be held.
+fn stop(code: i32) -> ! {
+    hold_the_window();
+    std::process::exit(code);
+}
+
 /// A value the program holds.
 ///
 /// The two bulky kinds (text and a range) live behind a pointer, so a value
@@ -420,7 +494,7 @@ fn whole(v: &Value) -> i64 {
         Value::I(i) => *i,
         _ => {
             eprintln!("[engine] a range needs whole numbers");
-            std::process::exit(2);
+            stop(2);
         }
     }
 }
@@ -832,7 +906,10 @@ fn check_slots(prog: &[Op]) -> Result<(), String> {
             if i < n {
                 Ok(())
             } else {
-                Err(format!("slot {} does not exist, the tape has {} slots", i, n))
+                Err(format!(
+                    "slot {} does not exist, the tape has {} slots",
+                    i, n
+                ))
             }
         };
         match op {
@@ -984,14 +1061,14 @@ fn main() {
                     Some(p) => p,
                     None => {
                         eprintln!("[engine] --types needs a file");
-                        std::process::exit(1);
+                        stop(1);
                     }
                 };
                 match load_type_table(path) {
                     Ok(m) => type_override = Some(m),
                     Err(msg) => {
                         eprintln!("[engine] {}", msg);
-                        std::process::exit(1);
+                        stop(1);
                     }
                 }
                 i += 2;
@@ -1014,7 +1091,7 @@ fn main() {
             Ok(t) => t,
             Err(e) => {
                 eprintln!("[engine] cannot read tape file {}: {:?}", path, e);
-                std::process::exit(1);
+                stop(1);
             }
         },
         None => embedded.to_string(),
@@ -1022,7 +1099,7 @@ fn main() {
     if text.trim().is_empty() {
         eprintln!("[engine] no program is embedded in this executable");
         eprintln!("[engine] pass a tape file path as the first argument");
-        std::process::exit(1);
+        stop(1);
     }
 
     if show_types {
@@ -1036,7 +1113,7 @@ fn main() {
         Ok(p) => p,
         Err(msg) => {
             eprintln!("[engine] {}", msg);
-            std::process::exit(1);
+            stop(1);
         }
     };
 
@@ -1067,7 +1144,7 @@ fn main() {
                 let c = stack.pop().unwrap_or(Value::N);
                 if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && to_f(&b) == 0.0 {
                     eprintln!("[engine] division by zero");
-                    std::process::exit(2);
+                    stop(2);
                 }
                 stack.push(a.apply(&c, &b));
             }
@@ -1108,7 +1185,7 @@ fn main() {
                 let mut line = String::new();
                 if io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
                     eprintln!("[interceptor] no input received, aborting");
-                    std::process::exit(2);
+                    stop(2);
                 }
                 let clean = clean_input_line(&line);
 
@@ -1127,7 +1204,7 @@ fn main() {
                     Err(msg) => {
                         eprintln!("[interceptor] {}", msg);
                         eprintln!("[interceptor] blocked here, the program did not continue");
-                        std::process::exit(2);
+                        stop(2);
                     }
                 }
             }
@@ -1142,7 +1219,7 @@ fn main() {
                     Err(msg) => {
                         eprintln!("[interceptor] {}", msg);
                         eprintln!("[interceptor] blocked here, the program did not continue");
-                        std::process::exit(2);
+                        stop(2);
                     }
                 }
             }
@@ -1157,7 +1234,7 @@ fn main() {
                     Err(msg) => {
                         eprintln!("[interceptor] {}", msg);
                         eprintln!("[interceptor] blocked here, the program did not continue");
-                        std::process::exit(2);
+                        stop(2);
                     }
                 }
             }
@@ -1209,7 +1286,7 @@ fn main() {
                     }
                     _ => {
                         eprintln!("[engine] only a range can be looped over");
-                        std::process::exit(2);
+                        stop(2);
                     }
                 }
             }
@@ -1222,7 +1299,7 @@ fn main() {
                     Some(Value::R(r)) => r.take_next(),
                     _ => {
                         eprintln!("[engine] only a range can be looped over");
-                        std::process::exit(2);
+                        stop(2);
                     }
                 };
                 match next {
@@ -1244,7 +1321,7 @@ fn main() {
                     Some(Value::R(r)) => r.take_next(),
                     _ => {
                         eprintln!("[engine] only a range can be looped over");
-                        std::process::exit(2);
+                        stop(2);
                     }
                 };
                 match next {
@@ -1268,7 +1345,7 @@ fn main() {
                     (Some(Value::I(p)), Some(Value::I(q))) => {
                         if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && *q == 0 {
                             eprintln!("[engine] division by zero");
-                            std::process::exit(2);
+                            stop(2);
                         }
                         a.apply_int(*p, *q)
                     }
@@ -1276,7 +1353,7 @@ fn main() {
                         if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && to_f(yv) == 0.0
                         {
                             eprintln!("[engine] division by zero");
-                            std::process::exit(2);
+                            stop(2);
                         }
                         a.apply(xv, yv)
                     }
@@ -1295,14 +1372,14 @@ fn main() {
                     Some(Value::I(p)) => {
                         if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && *k == 0 {
                             eprintln!("[engine] division by zero");
-                            std::process::exit(2);
+                            stop(2);
                         }
                         a.apply_int(*p, *k)
                     }
                     Some(xv) => {
                         if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && *k == 0 {
                             eprintln!("[engine] division by zero");
-                            std::process::exit(2);
+                            stop(2);
                         }
                         a.apply(xv, &Value::I(*k))
                     }
@@ -1409,7 +1486,7 @@ fn main() {
                     (Some(Value::I(p)), Some(Value::I(q))) => {
                         if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && *q == 0 {
                             eprintln!("[engine] division by zero");
-                            std::process::exit(2);
+                            stop(2);
                         }
                         a.apply_int(*p, *q)
                     }
@@ -1417,7 +1494,7 @@ fn main() {
                         if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && to_f(yv) == 0.0
                         {
                             eprintln!("[engine] division by zero");
-                            std::process::exit(2);
+                            stop(2);
                         }
                         a.apply(xv, yv)
                     }
@@ -1434,14 +1511,14 @@ fn main() {
                     Some(Value::I(p)) => {
                         if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && *k == 0 {
                             eprintln!("[engine] division by zero");
-                            std::process::exit(2);
+                            stop(2);
                         }
                         a.apply_int(*p, *k)
                     }
                     Some(xv) => {
                         if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && *k == 0 {
                             eprintln!("[engine] division by zero");
-                            std::process::exit(2);
+                            stop(2);
                         }
                         a.apply(xv, &Value::I(*k))
                     }
@@ -1469,7 +1546,7 @@ fn main() {
                     (Some(Value::I(p)), Some(Value::I(q))) => {
                         if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && *q == 0 {
                             eprintln!("[engine] division by zero");
-                            std::process::exit(2);
+                            stop(2);
                         }
                         a.apply_int(*p, *q)
                     }
@@ -1477,7 +1554,7 @@ fn main() {
                         if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && to_f(yv) == 0.0
                         {
                             eprintln!("[engine] division by zero");
-                            std::process::exit(2);
+                            stop(2);
                         }
                         a.apply(xv, yv)
                     }
@@ -1498,14 +1575,14 @@ fn main() {
                     Some(Value::I(p)) => {
                         if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && *k == 0 {
                             eprintln!("[engine] division by zero");
-                            std::process::exit(2);
+                            stop(2);
                         }
                         a.apply_int(*p, *k)
                     }
                     Some(xv) => {
                         if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && *k == 0 {
                             eprintln!("[engine] division by zero");
-                            std::process::exit(2);
+                            stop(2);
                         }
                         a.apply(xv, &Value::I(*k))
                     }
@@ -1550,14 +1627,14 @@ fn main() {
                     Some(Value::I(p)) => {
                         if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && *k == 0 {
                             eprintln!("[engine] division by zero");
-                            std::process::exit(2);
+                            stop(2);
                         }
                         a.apply_int(*p, *k)
                     }
                     Some(xv) => {
                         if matches!(a, Arith::Div | Arith::FloorDiv | Arith::Mod) && *k == 0 {
                             eprintln!("[engine] division by zero");
-                            std::process::exit(2);
+                            stop(2);
                         }
                         a.apply(xv, &Value::I(*k))
                     }
@@ -1616,7 +1693,7 @@ fn main() {
                     Some(true) => {}
                     None => {
                         eprintln!("[engine] a jump needs a yes or no value");
-                        std::process::exit(2);
+                        stop(2);
                     }
                 }
             }
@@ -1630,14 +1707,14 @@ fn main() {
                     Some(false) => {}
                     None => {
                         eprintln!("[engine] a jump needs a yes or no value");
-                        std::process::exit(2);
+                        stop(2);
                     }
                 }
             }
             Op::Unrec(text) => {
                 eprintln!("[engine] this branch was never recorded: {}", text);
                 eprintln!("[engine] blocked here, the program did not continue");
-                std::process::exit(2);
+                stop(2);
             }
             Op::Call(target, base, nargs) => {
                 // the arguments go into the callee's own slots, the last
@@ -1665,6 +1742,7 @@ fn main() {
         pc += 1;
     }
     let _ = io::stdout().flush();
+    hold_the_window();
 }
 
 #[cfg(test)]
