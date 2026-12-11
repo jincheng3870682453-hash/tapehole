@@ -1,46 +1,40 @@
 # Launch kit for tapehole
 
-Everything you need to publish the project yourself. Nothing here has been
-posted — the wording is ready, the links are filled in.
+Everything you need to publish this yourself. Nothing here has been posted; the wording is ready and the links are filled in.
 
 Repository: https://github.com/jincheng3870682453-hash/tapehole
 
 ---
 
-## 1. Hacker News — Show HN
+## 1. Hacker News
 
-HN rules: the title must begin with "Show HN". The crowd punishes hype; the
-posts that break out read like a man page, not a landing page.
+The title has to start with "Show HN". Keep the body short and specific. People here punish marketing and reward a man page.
 
-### Title (pick one)
-
-```
-Show HN: tapehole – Turn a running Python program into a standalone native executable
-```
+### Title
 
 ```
-Show HN: tapehole – Record Python at runtime, replay it as a 210 KB native binary with type-checked inputs
+Show HN: tapehole – turn a running Python program into a standalone executable
 ```
 
 ### Body
 
 ```text
-tapehole turns a Python program into a standalone native executable by recording
-what the program actually did, instead of translating what the source says.
+tapehole turns a Python program into a standalone executable by recording what
+the program does instead of translating what the source says.
 
-Run the program once. A recorder watches it with sys.monitoring and writes down
-every instruction. Where the program asked a human for something, the recording
-does not store the answer — it leaves a hole. Values that depend on that answer
-are kept in numbered slots rather than frozen into constants.
+It runs your program once. A recorder watches it with sys.monitoring and writes
+down every instruction, including the jumps. Where the program asked a human
+for something, the recording leaves a hole rather than the answer. Values
+that depend on that answer are kept in slots instead of constants, so the same
+recording still works when someone types something different.
 
-That recording is embedded into a small Rust engine. The result is one binary
-that carries its program inside itself:
+That recording is compiled into a small Rust engine. The result is one
+binary that carries its program inside itself:
 
-  * no source code needed (only the ability to run it once)
-  * no Python runtime bundled (the binary is ~210 KB; the strings "python",
-    "PYTHONHOME" and "libpython" do not appear in it)
-  * it still asks for input, exactly where the original did
-  * it type-checks what was typed before letting the program continue
+  * no source code needed, only the ability to run it once
+  * no Python runtime bundled, about 210 KB
+  * it asks for input where the original did
+  * it checks the type before letting the program continue
 
     $ ./tapehole
     name = zoe
@@ -58,53 +52,48 @@ that carries its program inside itself:
     $ echo $?
     2
 
-The same executable gives different answers for different input, and its output
-is byte-identical to the original Python program — line endings and UTF-8
+The same binary gives different answers for different input, and the output is
+byte-identical to the original Python program, line endings and UTF-8
 included. CI checks that on Windows, Linux and macOS.
 
-Existing tools do part of this. PyInstaller and Nuitka ship Python as an
-executable but need the source and bundle the whole interpreter. torch.jit.trace
-bakes in the control flow it saw; this one keeps the jumps, so a loop in the
-recording still runs as many times as the answer asks for. Partial evaluation
-(Ershov 1971, Futamura 1971) is the theory this sits on.
+The interesting part is that the control flow is not frozen. A while loop is
+written down once and the recording says where to jump, so the number of
+rounds and the branch taken are decided while the program runs. That is the
+part I had to build twice.
 
-As far as we could find, nobody does all of it at once: no source, no runtime,
-input points left open, and a type check at the boundary. The pieces all exist;
-the combination is what is new.
+What is missing: function calls, lists, dictionaries, exceptions. The recorder
+stops with an error on those rather than producing something wrong.
 
-Known limitation, stated up front: the language coverage is small. Arithmetic,
-comparisons, print, input, int(), float(), range(), local variables, while
-loops, for loops over a range, and if/else work. Function calls, lists and
-dictionaries do not yet — the recorder stops with a clear error rather than
-producing something wrong.
-The jump structure is in the tape, so the number of times a loop runs follows
-the answer, and the tape does not grow when the loop runs longer.
+PyInstaller and Nuitka ship Python as an executable but need the source and
+bundle the whole interpreter. torch.jit.trace bakes in the control flow it
+saw. Partial evaluation (Ershov 1971) is the theory this sits on.
+
+The combination is what I could not find anywhere else: no source, no runtime,
+input points left open, and a type check at the boundary.
 
 Source and instructions: https://github.com/jincheng3870682453-hash/tapehole
 ```
 
 ### Notes for posting
 
-- Post as yourself, answer every comment. Undisclosed self-promotion gets
+- Post as yourself and answer every comment. Undisclosed self-promotion gets
   removed fast.
-- The first comment should say plainly what the limitation is and what you plan
-  to build next. That is what this crowd respects.
-- Best time: US Eastern, roughly 8am-10am, on a weekday.
+- Say what is missing in the first comment. That is what this crowd respects.
+- Weekday, US Eastern, roughly 8am to 10am.
 
 ---
 
 ## 2. Reddit
 
-Posting to r/Python, r/rust or r/programming. Each has its own rules about
-self-promotion — check the sidebar before posting, and read the rules of the
-specific subreddit. Disclose that you are the author.
+Check the sidebar before posting. Each sub has its own rules about
+self-promotion, and disclose that you are the author.
 
 ### r/Python
 
 Title:
 
 ```
-I made a tool that turns a running Python program into a standalone native
+I made a tool that turns a running Python program into a standalone
 executable, with the input points left open and type-checked
 ```
 
@@ -115,18 +104,17 @@ I wanted to hand a small Python tool to a colleague who does not have Python
 installed, without shipping 40 MB of interpreter. PyInstaller and Nuitka both
 need the source and bundle the whole runtime.
 
-So I built tapehole, which takes a different route: it records what the program
-actually did.
+So I built tapehole, which takes a different route. It records what the
+program did.
 
-Run the program once, and a recorder (using sys.monitoring) writes down every
-instruction. Where the program asked for input, the recording leaves a hole
-instead of storing the answer. Anything derived from that answer lives in a
-numbered slot, so the same recording still works when the human types something
-different. The recording is then embedded in a small Rust engine.
+Run the program once, and a recorder watches it with sys.monitoring and writes
+down every instruction. Where the program asked for input, the recording
+leaves a hole instead of the answer. Anything derived from that answer lives
+in a slot, so the same recording still works when the human types something
+different. The recording is then compiled into a small Rust engine.
 
-The result is one ~210 KB binary with no Python runtime inside (the strings
-"python", "PYTHONHOME" and "libpython" do not appear in it), which still asks
-for input where the original did, and which type-checks the input before
+The result is one ~210 KB binary with no Python runtime inside. It still asks
+for input where the original did, and it type-checks the input before
 continuing:
 
     $ ./tapehole
@@ -148,14 +136,16 @@ continuing:
 Output is byte-identical to the original program, line endings included. CI
 covers Windows, Linux and macOS.
 
-The jump structure is in the tape: how many times a loop runs and which branch
-an if takes follow the answer, and the tape does not get bigger when the loop
-runs longer. What is missing is language coverage — function calls and lists
-are not there yet, and the recorder stops with a clear error instead of
-quietly producing something wrong.
+The part I did not expect to be hard was control flow. The first version
+froze it, so a loop was written out once per iteration. The tape keeps the
+jumps now, so a loop is written down once and the number of rounds follows
+the answer.
+
+What is missing: function calls, lists, dictionaries, exceptions. The recorder
+stops with an error on those instead of quietly producing something wrong.
 
 This is a first release and the Rust engine is still small. I would especially
-like to hear what people would actually want to record this way — that is the
+like to hear what people would actually want to record this way. That is the
 part I am least sure about.
 
 Repo: https://github.com/jincheng3870682453-hash/tapehole
@@ -166,10 +156,10 @@ Repo: https://github.com/jincheng3870682453-hash/tapehole
 Same body, but open with the Rust side:
 
 ```text
-The engine is about 600 lines of dependency-free Rust. It executes a plain-text
-tape of instructions with a program counter, so a jump in the tape is a jump in
-the program rather than a loop written out again and again. At the INPUT
-instruction it reads a line, while at TOINT / TOFLOAT it parses the value in
+The engine is about 700 lines of dependency-free Rust. It walks a plain-text
+tape of instructions with a program counter, so a jump in the tape is a jump
+in the program rather than a loop written out again and again. At the INPUT
+instruction it reads a line, and at TOINT / TOFLOAT it parses the value in
 native code and exits with code 2 if it does not fit the type.
 
 The recording is embedded into the binary with include_str! and a build.rs, so
@@ -179,46 +169,44 @@ arithmetic, the comparisons, the jumps and the type checks.
 
 ---
 
-## 3. Short announcement (X / Bluesky / Mastodon / newsletter)
+## 3. Short announcement
 
 ```text
-tapehole: turn a running Python program into a standalone native executable.
+tapehole: turn a running Python program into a standalone executable.
 
 No source needed, no Python runtime bundled (~210 KB), and the input points
-stay open with a native type check in front of them.
+stay open with a type check in front of them.
 
 https://github.com/jincheng3870682453-hash/tapehole
 ```
 
 ---
 
-## 4. One-paragraph description
+## 4. One paragraph
 
 ```text
-tapehole records a running Python program and replays it as a standalone
-native executable. The recording keeps the places where a human types as open
-holes, and the values derived from them as slots, so one executable handles
-different input — including how many times a loop runs and which branch an if
-takes. A Rust engine sits at each hole, validates the type, and blocks bad
-input before the program continues. No source code and no Python runtime are
-needed.
+tapehole records a running Python program and compiles it into a standalone
+executable. The recording leaves the places where a human types open, and
+keeps the values derived from them in slots, so one executable handles
+different input, including how many times a loop runs and which branch an if
+takes. A Rust engine checks the type at each hole and blocks bad input before
+the program continues. No source code, no Python runtime.
 ```
 
 ---
 
 ## 5. Where to post, in order
 
-1. **GitHub** — done. Topics are set, the description is written, CI runs on
-   three platforms.
-2. **Hacker News** — highest ceiling, prepare for hard questions about the
-   limitation. Post the limitation in the first comment.
-3. **Reddit** — r/Python first (largest audience that cares), then r/rust.
-4. **X / Bluesky / Mastodon** — the short announcement, plus a demo GIF of the
-   input hole rejecting a bad value.
+1. **GitHub** — done. Description and topics are set, CI runs on three
+   platforms.
+2. **Hacker News** — highest ceiling, prepare for hard questions about what
+   is missing. Put the limitations in the first comment.
+3. **Reddit** — r/Python first, then r/rust.
+4. **X / Bluesky / Mastodon** — the short announcement, plus a short clip of
+   the input hole rejecting a bad value.
 5. **Dev.to / blog** — a longer write-up of how the recorder decides what is
-   dynamic. This one is worth writing even if the thread dies; it is the
-   durable asset.
-6. **Awesome lists** — a pull request to an "awesome-python" or
-   "awesome-rust" list. Small but steady traffic.
+   dynamic and how it keeps the jumps. Worth writing even if the thread dies.
+6. **Awesome lists** — a pull request to an "awesome-python" or "awesome-rust"
+   list. Small but steady traffic.
 7. **Product Hunt** — only if you also make a hosted demo. It rewards polish
    and a landing page, and this project does not need either yet.
