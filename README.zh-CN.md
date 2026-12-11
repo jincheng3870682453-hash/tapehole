@@ -210,7 +210,7 @@ total = 7.5
 
 | | |
 |---|---|
-| EXE 大小 | **约 208 KB** |
+| EXE 大小 | **约 210 KB** |
 | 二进制里 `python` / `PYTHONHOME` / `libpython` | **0 次** |
 | 输出与原程序对比 | **字节级完全一致**（含换行符和 UTF-8 中文） |
 | PATH 只留 `C:\Windows\System32` | **照常运行** |

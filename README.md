@@ -223,7 +223,7 @@ Numbers taken from this repository's own CI run:
 
 | | |
 |---|---|
-| Executable size | **about 208 KB** |
+| Executable size | **about 210 KB** |
 | `python` / `PYTHONHOME` / `libpython` in the binary | **0 occurrences** |
 | Output vs. the original program | **byte-identical** (line endings and UTF-8 included) |
 | Runs with `PATH` reduced to `C:\Windows\System32` | **yes** |

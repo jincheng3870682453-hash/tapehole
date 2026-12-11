@@ -19,7 +19,7 @@ Show HN: tapehole – Turn a running Python program into a standalone native exe
 ```
 
 ```
-Show HN: tapehole – Record Python at runtime, replay it as a 208 KB native binary with type-checked inputs
+Show HN: tapehole – Record Python at runtime, replay it as a 210 KB native binary with type-checked inputs
 ```
 
 ### Body
@@ -37,7 +37,7 @@ That recording is embedded into a small Rust engine. The result is one binary
 that carries its program inside itself:
 
   * no source code needed (only the ability to run it once)
-  * no Python runtime bundled (the binary is ~208 KB; the strings "python",
+  * no Python runtime bundled (the binary is ~210 KB; the strings "python",
     "PYTHONHOME" and "libpython" do not appear in it)
   * it still asks for input, exactly where the original did
   * it type-checks what was typed before letting the program continue
@@ -124,7 +124,7 @@ instead of storing the answer. Anything derived from that answer lives in a
 numbered slot, so the same recording still works when the human types something
 different. The recording is then embedded in a small Rust engine.
 
-The result is one ~208 KB binary with no Python runtime inside (the strings
+The result is one ~210 KB binary with no Python runtime inside (the strings
 "python", "PYTHONHOME" and "libpython" do not appear in it), which still asks
 for input where the original did, and which type-checks the input before
 continuing:
@@ -184,7 +184,7 @@ arithmetic, the comparisons, the jumps and the type checks.
 ```text
 tapehole: turn a running Python program into a standalone native executable.
 
-No source needed, no Python runtime bundled (~208 KB), and the input points
+No source needed, no Python runtime bundled (~210 KB), and the input points
 stay open with a native type check in front of them.
 
 https://github.com/jincheng3870682453-hash/tapehole
