@@ -7,6 +7,7 @@
 [English](README.md) · [中文](README.zh-CN.md)
 
 [![CI](https://github.com/jincheng3870682453-hash/tapehole/actions/workflows/ci.yml/badge.svg)](https://github.com/jincheng3870682453-hash/tapehole/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/badge/release-v0.1.0-4D6BFE)](https://github.com/jincheng3870682453-hash/tapehole/releases/tag/v0.1.0)
 [![License](https://img.shields.io/badge/License-MIT-4D6BFE)](LICENSE)
 [![Engine](https://img.shields.io/badge/引擎-Rust-4D6BFE)](engine/)
 [![Recorder](https://img.shields.io/badge/录制器-Python-4D6BFE)](tapehole/recorder.py)
