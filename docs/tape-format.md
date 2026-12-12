@@ -42,6 +42,15 @@ recorded function, slot 1 the second, and so on.
 | `LEN` | pop a list, push how many things it holds |
 | `APPEND` | pop a value and a list, add the value to the end of the list |
 | `ITER` | pop a range or a list and push an iterator over it |
+| `NOT` | pop a value, push whether it is false |
+| `NEG` | pop a number, push the number turned around |
+| `DUP <n>` | copy the top `n` values |
+| `TOBOOL` | pop a value, push whether it is true |
+| `FORMAT` | pop a value, push it as text |
+| `CONCAT <n>` | pop `n` values, push them joined together as text |
+| `CONTAINS` | pop a thing and a list or a text, push whether it is in there |
+| `CALLFN <name> <n>` | pop `n` arguments, push the result of the function |
+| `METHOD <name> <n>` | pop `n` arguments and the object, push the result of the method |
 | `FORITER <line>` | take the next thing from the iterator; jump to that line when there is none |
 | `UNREC <text>` | a branch that was never recorded; running it stops the program |
 | `RET` | stop |
@@ -295,6 +304,63 @@ LOADD 1
 PRINTD 2
 RET
 ```
+
+## Words
+
+Text, and the things people do with it, are recorded too.
+
+A piece of text with a name written into it, an f-string, is put together
+out of its pieces and joined:
+
+```
+C s 68656c6c6f20
+LOADD 1
+FORMAT
+CONCAT 2
+```
+
+`FORMAT` writes a value the way Python writes it. `CONCAT` joins the pieces
+of the text together.
+
+A method on a text or on a list is one instruction. The name says which one:
+
+```
+LOADD 1
+METHOD upper 0
+```
+
+The engine knows these methods:
+
+| On a text | On a list |
+|---|---|
+| `upper`, `lower`, `title`, `capitalize` | `append`, `insert`, `pop`, `remove` |
+| `strip`, `lstrip`, `rstrip` | `clear`, `extend`, `reverse`, `sort` |
+| `split`, `rsplit`, `join` | `count`, `index`, `copy` |
+| `replace`, `find`, `rfind`, `count` | |
+| `startswith`, `endswith` | |
+| `zfill`, `removeprefix`, `removesuffix` | |
+| `isdigit`, `isalpha`, `isspace`, `isupper`, `islower` | |
+
+And these functions:
+
+`CALLFN <name> <n>` calls one of them: `abs`, `round`, `min`, `max`,
+`sum`, `bool`, `str`, `type`, `ord`, `chr`, `sorted`.
+
+`not`, `and` and `or` come out as jumps, the way Python compiles them.
+The value that comes out of an `and` or an `or` is whichever side the
+program took, and the tape keeps both sides:
+
+```
+LOADD 1
+DUP 1
+TOBOOL
+JMPF 14
+P
+LOADD 2
+```
+
+Line 4 jumps to line 14 when the value is false, and the value of the whole
+expression is the one that was on the stack.
 
 ## When a branch cannot be translated
 

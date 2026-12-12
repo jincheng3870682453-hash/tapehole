@@ -171,6 +171,20 @@ for p in prices:
     total = total + p
 ```
 
+The words people write work as well. A piece of text with a name written
+into it, `not`, `and`, `or`, a condition that picks one value or the other,
+the methods on a text, the methods on a list, a few functions, and looking
+inside a text or a list:
+
+```python
+name = input("name = ")
+print(f"hello {name}")
+print(name.upper())
+print("long enough" if len(name) > 3 else "short")
+print(abs(-n), max(1, 2), sorted([3, 1, 2]))
+print("a" in name)
+```
+
 ---
 
 ## Try it
@@ -333,6 +347,10 @@ Numbers from this repository's own CI:
 | Loop count and branch follow the answer | yes |
 | A function of the program's own | recorded, recursion included |
 | Lists | recorded, with `len`, `append`, indexing and `for` |
+| `and`, `or`, `not`, a condition that picks a value | recorded |
+| f-strings | recorded |
+| Methods on text and lists | recorded, the ones listed in the docs |
+| `in` | recorded, for text and for lists |
 | Speed against the original program | 3x to 6x quicker |
 | Tape size when the loop runs longer | unchanged |
 
@@ -344,9 +362,12 @@ everywhere rather than on one operating system.
 
 ## What does not work yet
 
-Dictionaries, classes and exception handling. List comprehensions, slicing
-and tuples. Calling a function that lives in another file. The recorder
-stops with an error on those instead of quietly producing something wrong.
+Dictionaries, classes and exception handling. List comprehensions and
+slicing. Calling a function that lives in another file. A tuple: the
+recorder only takes one apart when the program only looks inside it, the
+way the compiler folds a list of constants into a tuple for exactly that
+reason. The recorder stops with an error on the rest instead of quietly
+producing something wrong.
 
 A branch whose condition cannot change, `if 3 > 5` for instance, is written
 down as the one way it can go. The condition is fixed, so the answer never
