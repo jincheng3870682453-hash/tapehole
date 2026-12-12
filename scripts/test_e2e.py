@@ -80,6 +80,31 @@ if __name__ == "__main__":
 """
 
 
+BRANCH_MERGE = """def run():
+    n = int(input("n = "))
+    if n > 0:
+        x = 5
+    else:
+        x = 7
+    y = x + 1
+    print(y)
+
+
+if __name__ == "__main__":
+    run()
+"""
+
+COND_VALUE = """def run():
+    n = int(input("n = "))
+    x = 1 if n > 0 else 2
+    print(x)
+
+
+if __name__ == "__main__":
+    run()
+"""
+
+
 def sh(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, **kw)
 
@@ -353,6 +378,29 @@ def main():
             stdin_text = "\n".join(case) + "\n"
             check_same(exe, path, stdin_text,
                        "item %s at %s" % (case[0], case[1]), failures)
+
+    print("checking that a value from a branch follows the answer")
+    # A variable that is given one value on one side of a branch and
+    # another value on the other side: the value that comes out of it
+    # has to be the one the branch that ran gave it.
+    path, exe, proc = build_program(BRANCH_MERGE, "branch_merge", ["3"])
+    if proc.returncode != 0:
+        failures.append("a program with a branch could not be recorded")
+        print("    FAIL a program with a branch could not be recorded")
+    else:
+        for n in ["-4", "0", "3", "9"]:
+            check_same(exe, path, n + chr(10), "branch n=%s" % n, failures)
+
+    print("checking that a value chosen by a condition follows the answer")
+    # The same executable, a different answer at the hole: which value
+    # the condition picks has to follow the answer.
+    path, exe, proc = build_program(COND_VALUE, "cond_value", ["3"])
+    if proc.returncode != 0:
+        failures.append("a program with a condition could not be recorded")
+        print("    FAIL a program with a condition could not be recorded")
+    else:
+        for n in ["-4", "0", "3", "9"]:
+            check_same(exe, path, n + chr(10), "condition n=%s" % n, failures)
 
     print("checking a program with a lot of constants")
     # A program with more than 255 different constants needs the

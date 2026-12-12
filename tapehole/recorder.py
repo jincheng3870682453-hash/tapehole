@@ -180,6 +180,68 @@ def compare_op(op, a, b):
     return UNKNOWN
 
 
+def merge_stack(a, b):
+    """Put two stacks together.
+
+    Where the two ways bring the same thing, that thing stays. Where they
+    do not, nothing is known about it any more.
+    """
+    if len(a) != len(b):
+        return list(a)
+    out = []
+    for x, y in zip(a, b):
+        if (x.known and y.known and not isinstance(x.value, ListVal)
+                and x.value == y.value):
+            out.append(Slot(x.value, x.dyn or y.dyn))
+        else:
+            out.append(Slot(UNKNOWN, True))
+    return out
+
+
+def merge_vars(av, aa, bv, ba):
+    """Put the values two ways bring for the variables together."""
+    out = []
+    outass = []
+    for i in range(len(av)):
+        x, xa = av[i], aa[i]
+        y, ya = bv[i], ba[i]
+        if not xa and not ya:
+            out.append(UNKNOWN)
+            outass.append(False)
+            continue
+        if x is UNKNOWN or y is UNKNOWN or x != y:
+            out.append(UNKNOWN)
+        else:
+            out.append(x)
+        outass.append(True)
+    return out, outass
+
+
+def same_stack(a, b):
+    """Whether two stacks hold the same things."""
+    if len(a) != len(b):
+        return False
+    for x, y in zip(a, b):
+        if x.dyn != y.dyn or x.known != y.known:
+            return False
+        if x.known and x.value != y.value:
+            return False
+    return True
+
+
+def same_values(a, b):
+    """Whether two lists of values hold the same things."""
+    if len(a) != len(b):
+        return False
+    for x, y in zip(a, b):
+        if x is UNKNOWN or y is UNKNOWN:
+            if x is not y:
+                return False
+        elif x != y:
+            return False
+    return True
+
+
 # -------------------------------------------------------------------- blocks
 class Block:
     """A straight run of instructions with no jump in the middle."""
@@ -239,6 +301,8 @@ class Program:
         self.blocks = []
         self.executed = set()
         self.unsupported = set()
+        self._analysing = False
+        self._track = None
         self.dyn_var = [False] * self.nvars
         self.slot = [False] * self.nvars
         self.const_val = [UNKNOWN] * self.nvars
@@ -329,17 +393,18 @@ class Program:
     def _analyse(self):
         """Work out which variables depend on the human, and which are fixed."""
         dyn = [False] * self.nvars
+        self.dyn_var = dyn
         for _ in range(self.nvars + 2):
             new = self._dyn_pass(dyn)
             if new == dyn:
                 break
             dyn = new
-        self.dyn_var = dyn
+            self.dyn_var = dyn
         # an argument belongs to the one that called, so its value is
         # never fixed
         for i in range(min(self.nargs, self.nvars)):
             dyn[i] = True
-        sites, vals, _ = self._linear(dyn)
+        sites, vals, entry = self._walk(dyn)
         loop_vars = self._loop_vars()
         list_vars = self._list_vars(vals)
         self.slot = [(len(sites[i]) > 1) or dyn[i] or (i in loop_vars)
@@ -349,6 +414,8 @@ class Program:
         for i in range(self.nvars):
             if not self.slot[i] and len(sites[i]) == 1:
                 self.const_val[i] = vals[i][0]
+        for b in self.blocks:
+            b.entry = entry[b.id]
 
     def _not_known(self, vals):
         """Whether the recorder could not work out what a variable holds.
@@ -427,146 +494,110 @@ class Program:
         return out
 
     def _dyn_pass(self, dyn):
-        sites, _, _ = self._linear(dyn)
+        sites, _, _ = self._walk(dyn)
         return [any(sites[i]) for i in range(self.nvars)]
 
-    def _linear(self, dyn):
-        """Walk every instruction in the order the machine lays them out.
+    def _walk(self, dyn):
+        """Work out what every block starts with, and what it leaves behind.
 
-        The recorder uses this to see which values a variable was given, and
-        to know how deep the stack is when a block starts.
+        A program is not one straight line of instructions. A branch means
+        two ways into the same block, and the two ways do not always bring
+        the same thing with them. So the blocks are walked one at a time,
+        and where two ways meet, what they bring is put together: the same
+        thing on both sides stays, anything else is left unknown.
+
+        Gives back the values each variable was given, and the stack every
+        block starts with.
         """
+        n = len(self.blocks)
+        entry = [None] * n
+        varval = [None] * n
+        varass = [None] * n
+        assigns = [None] * n
+
+        # the program starts at the first block, with an empty stack
+        entry[0] = []
+        varval[0] = [UNKNOWN] * self.nvars
+        varass[0] = [False] * self.nvars
+
+        self._analysing = True
+        todo = [0]
+        steps = 0
+        while todo and steps < 10000:
+            steps += 1
+            bid = todo.pop()
+            b = self.blocks[bid]
+            stack = list(entry[bid])
+            vals = list(varval[bid])
+            ass = list(varass[bid])
+            self._track = {"vals": vals, "ass": ass, "found": []}
+            try:
+                self._run_block(b, stack, None)
+            except UnsupportedOp:
+                # this block cannot be translated; it is marked later
+                assigns[bid] = []
+                continue
+            assigns[bid] = self._track["found"]
+            for sid, st in self._exits(b, stack):
+                if entry[sid] is None:
+                    entry[sid] = st
+                    varval[sid] = list(vals)
+                    varass[sid] = list(ass)
+                    todo.append(sid)
+                    continue
+                newstack = merge_stack(entry[sid], st)
+                newvals, newass = merge_vars(varval[sid], varass[sid],
+                                             vals, ass)
+                if (not same_stack(entry[sid], newstack)
+                        or not same_values(varval[sid], newvals)
+                        or varass[sid] != newass):
+                    entry[sid] = newstack
+                    varval[sid] = newvals
+                    varass[sid] = newass
+                    todo.append(sid)
+        self._analysing = False
+
+        # a block that no way reaches starts with nothing on the stack
+        for i in range(n):
+            if entry[i] is None:
+                entry[i] = []
+                varval[i] = [UNKNOWN] * self.nvars
+                varass[i] = [False] * self.nvars
+                assigns[i] = []
+
+        # the values the variables were given, block by block
         sites = [[] for _ in range(self.nvars)]
         vals = [[] for _ in range(self.nvars)]
-        at_offset = {}
-        cur_val = [UNKNOWN] * self.nvars
-        assigned = [False] * self.nvars
-        stack = []
-        modes = []
-        exhausted = []
-        for ins in self.ins:
-            at_offset[ins.offset] = list(stack)
-            op = ins.opname
-            if ins.offset in self.fold_skip:
-                # the list is built in one go, further down
-                continue
-            if op == "LOAD_CONST":
-                stack.append(Slot(ins.argval, False))
-            elif op == "BUILD_LIST":
-                fold = self.list_folds.get(ins.offset)
-                if fold is not None:
-                    stack.append(Slot(ListVal(fold), False))
-                else:
-                    items, moved = self._list_items(ins, stack)
-                    stack.append(Slot(ListVal(items), moved))
-            elif op == "BINARY_SUBSCR":
-                if stack:
-                    stack.pop()
-                if stack:
-                    stack.pop()
-                # what a list holds is only known when the program runs
-                stack.append(Slot(UNKNOWN, True))
-            elif op == "STORE_SUBSCR":
-                if stack:
-                    stack.pop()
-                if stack:
-                    stack.pop()
-                if stack:
-                    stack.pop()
-            elif op == "LOAD_ATTR":
-                try:
-                    modes.append(self._attr(ins))
-                except UnsupportedOp:
-                    self.unsupported.add(ins.offset)
-                    modes.append(None)
-            elif op in LOAD_FAST_OPS:
-                stack.append(self._read_fast(ins.arg, dyn, cur_val, assigned))
-            elif op == "LOAD_FAST_LOAD_FAST":
-                for nm in ins.argval:
-                    i = self.vnames.index(nm)
-                    stack.append(self._read_fast(i, dyn, cur_val, assigned))
-            elif op == "STORE_FAST":
-                i = ins.arg
-                v = stack.pop() if stack else Slot()
-                sites[i].append(v.dyn)
-                vals[i].append(v.value)
-                cur_val[i] = v.value
-                assigned[i] = True
-            elif op == "BINARY_OP":
-                bb = stack.pop() if stack else Slot()
-                aa = stack.pop() if stack else Slot()
-                res = UNKNOWN
-                if aa.known and bb.known:
-                    res = binary_op(ins.argrepr, aa.value, bb.value)
-                stack.append(Slot(res, aa.dyn or bb.dyn))
-            elif op == "COMPARE_OP":
-                bb = stack.pop() if stack else Slot()
-                aa = stack.pop() if stack else Slot()
-                res = UNKNOWN
-                if aa.known and bb.known:
-                    res = compare_op(ins.argval, aa.value, bb.value)
-                stack.append(Slot(res, aa.dyn or bb.dyn))
-            elif op == "LOAD_GLOBAL":
-                try:
-                    modes.append(self._global(ins))
-                except UnsupportedOp:
-                    self.unsupported.add(ins.offset)
-                    modes.append(None)
-            elif op == "CALL":
-                n = ins.arg
-                args = []
-                for _ in range(n):
-                    args.append(stack.pop() if stack else Slot())
-                mode = modes.pop() if modes else None
-                if isinstance(mode, FunctionInfo):
-                    # the arguments stay on the stack: the call takes them
-                    for a in reversed(args):
-                        stack.append(a)
-                    stack.append(Slot(UNKNOWN, any(a.dyn for a in args)))
-                elif mode == "append":
-                    # the object the method belongs to sits under the
-                    # argument, and the call leaves None behind
-                    if stack:
-                        stack.pop()
-                    stack.append(Slot(None, False))
-                else:
-                    stack.append(self._result(mode, args))
-            elif op == "GET_ITER":
-                v = stack.pop() if stack else Slot()
-                stack.append(Slot(UNKNOWN, v.dyn))
-            elif op == "FOR_ITER":
-                # the iterator stays on the stack and the next value is
-                # pushed on top of it; when there is no next value left the
-                # iterator is dropped and None is left behind
-                it = stack[-1] if stack else Slot()
-                exhausted.append((ins.argval, list(stack[:-1]) +
-                                  [Slot(None, False)]))
-                stack.append(Slot(UNKNOWN, it.dyn))
-            elif op == "POP_TOP":
-                if stack:
-                    stack.pop()
-            elif op == "RETURN_VALUE":
-                if stack:
-                    stack.pop()
-            elif op in COND_JUMPS:
-                if stack:
-                    stack.pop()
-            elif op == "RETURN_CONST":
-                if not self.entry:
-                    stack.append(Slot(ins.argval, False))
-            elif op in ("RESUME", "NOP", "PRECALL", "COPY_FREE_VARS",
-                       "CACHE", "MAKE_CELL",
-                       "EXTENDED_ARG") or is_uncond(op):
-                pass
-            else:
-                self.unsupported.add(ins.offset)
-        for target, st in exhausted:
-            if target in at_offset:
-                at_offset[target] = st
         for b in self.blocks:
-            if b.start in at_offset:
-                b.entry = at_offset[b.start]
-        return sites, vals, at_offset
+            for (i, d, v) in assigns[b.id]:
+                sites[i].append(d)
+                vals[i].append(v)
+        return sites, vals, entry
+
+    def _exits(self, b, stack):
+        """The stacks a block hands to the blocks that can follow it."""
+        out = []
+        if b.kind == "fall":
+            if b.fall is not None:
+                out.append((b.fall.id, list(stack)))
+        elif b.kind == "jump":
+            if b.target is not None:
+                out.append((b.target.id, list(stack)))
+        elif b.kind == "cond":
+            if b.instrs[-1].opname == "FOR_ITER":
+                # when the iterator has no values left, it is dropped and
+                # None is left behind
+                done = list(stack[:-2]) + [Slot(None, False)]
+                if b.fall is not None:
+                    out.append((b.fall.id, list(stack)))
+                if b.target is not None:
+                    out.append((b.target.id, done))
+                return out
+            if b.fall is not None:
+                out.append((b.fall.id, list(stack)))
+            if b.target is not None:
+                out.append((b.target.id, list(stack)))
+        return out
 
     def _list_items(self, ins, stack):
         """The values a list literal is made of, taken off the stack."""
@@ -896,8 +927,13 @@ class Program:
                     if out is not None:
                         out.extend(self._fast_lines(i))
             elif op == "STORE_FAST":
-                if stack:
-                    stack.pop()
+                v = stack.pop() if stack else Slot()
+                if self._analysing:
+                    # remember what the variable was given, so the places
+                    # where two ways meet can put the two together
+                    self._track["found"].append((ins.arg, v.dyn, v.value))
+                    self._track["vals"][ins.arg] = v.value
+                    self._track["ass"][ins.arg] = True
                 if out is not None:
                     out.append("STORED %d" % (self.base + ins.arg))
             elif op == "BINARY_OP":
@@ -1050,6 +1086,12 @@ class Program:
                                 offset)
 
     def _fast_slot(self, i):
+        if self._analysing:
+            # while the program is being read, a variable holds what it
+            # was given on the way to this place
+            if self._track["ass"][i]:
+                return Slot(self._track["vals"][i], self.dyn_var[i])
+            return Slot(UNKNOWN, self.dyn_var[i])
         if self.slot[i]:
             return Slot(UNKNOWN, True)
         return Slot(self.const_val[i], False)
