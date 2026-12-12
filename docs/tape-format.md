@@ -298,7 +298,7 @@ RET
 
 ## When a branch cannot be translated
 
-A branch whose condition cannot change — `if 3 > 5` — is written down as the
+A branch whose condition cannot change (`if 3 > 5`) is written down as the
 one way it can go. That is not a guess: the condition is fixed.
 
 A branch that *can* change keeps both sides, even if the sample run only went

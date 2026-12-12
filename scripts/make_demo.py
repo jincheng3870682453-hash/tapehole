@@ -2,8 +2,9 @@
 """Make the pictures that go with the project.
 
 The session that is shown is a real one: the numbers come from running the
-recorder and the finished executable. The frames are drawn with ffmpeg, so
-the same text is used for the still and for the video.
+recorder and the finished executable, and the mark is the same one the
+terminal prints. The frames are drawn with ffmpeg, so the same text is used
+for the still and for the video.
 
 Usage:
     python scripts/make_demo.py
@@ -17,50 +18,75 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "docs", "media")
 TEXT = os.path.join(ROOT, "docs", "media", "text")
 
+sys.path.insert(0, ROOT)
+from tapehole import mark                # noqa: E402
+
 WIDTH = 1280
 HEIGHT = 720
 FPS = 15
 
 FONT = r"C:\Windows\Fonts\consola.ttf"
 
-# The session, as it really happened. The colour says what the line is.
+# The colours of the terminal window.
 CMD = "0x8AE7F0"
 OUT_C = "0x9AA7B8"
 DIM = "0x64748B"
 OK = "0x7EE787"
 ERR = "0xF472B6"
 
+# The session, as it really happened. Each line says how long it waits
+# before it turns up, in frames.
 LINES = [
-    ("tapehole  examples\\\\demo.py", CMD),
-    ("", OUT_C),
-    ("  recording", DIM),
+    ("  +-----------------------------------------+", CMD, 0),
+    ("  |  o | o | o | o | o | o | o | o | o | o  |", CMD, 2),
+    ("  +-----------------------------------------+", CMD, 2),
+    ("  |                  ( o )                  |", CMD, 2),
+    ("  +-----------------------------------------+", CMD, 2),
+    ("                   tapehole                  ", CMD, 6),
+    ("", OUT_C, 4),
+    ("tapehole  examples\\\\demo.py", CMD, 2),
+    ("", OUT_C, 4),
+    ("  recording", DIM, 2),
     ("    35 instructions, 3 holes, 1 jump, 7 blocks, "
-     "1 function, 5 slots", DIM),
-    ("  compiling", DIM),
-    ("    the native engine", DIM),
-    ("  packaging", DIM),
-    ("    dist\\\\tapehole.exe  (260 KB)", OK),
-    ("", OUT_C),
-    ("done", OK),
-    ("$ ./dist/tapehole.exe", CMD),
-    ("name = zoe", OUT_C),
-    ("n = 6", OUT_C),
-    ("rate = 2.5", OUT_C),
-    ("hello zoe", OK),
-    ("total = 30.0", OK),
-    ("$ ./dist/tapehole.exe", CMD),
-    ("name = zoe", OUT_C),
-    ("n = 6", OUT_C),
-    ("rate = abc", OUT_C),
+     "1 function, 5 slots", DIM, 10),
+    ("  compiling", DIM, 8),
+    ("    the native engine", DIM, 8),
+    ("  packaging", DIM, 8),
+    ("    dist\\\\tapehole.exe  (260 KB)", OK, 8),
+    ("", OUT_C, 4),
+    ("done", OK, 6),
+    ("$ ./dist/tapehole.exe", CMD, 10),
+    ("name = zoe", OUT_C, 6),
+    ("n = 6", OUT_C, 4),
+    ("rate = 2.5", OUT_C, 4),
+    ("hello zoe", OK, 6),
+    ("total = 30.0", OK, 8),
+    ("$ ./dist/tapehole.exe", CMD, 10),
+    ("name = zoe", OUT_C, 6),
+    ("n = 6", OUT_C, 4),
+    ("rate = abc", OUT_C, 4),
     ('[interceptor] not a valid decimal number: "abc" '
-     '(this hole wants a float)', ERR),
-    ("[interceptor] blocked here, the program did not continue", ERR),
+     '(this hole wants a float)', ERR, 8),
+    ("[interceptor] blocked here, the program did not continue", ERR, 8),
 ]
 
-# When each line turns up, in frames.
-TIMING = [0, 4, 8, 14, 26, 32, 40, 46, 54, 58, 70, 78, 86, 94, 104, 112,
-          124, 132, 140, 148, 160, 172]
 HOLD = 40
+
+# Where the text sits, and how big it is.
+TEXT_X = 90
+TEXT_Y = 112
+TEXT_STEP = 20
+TEXT_SIZE = 16
+
+
+def timings():
+    """The frame each line turns up on."""
+    out = []
+    at = 0
+    for _, _, wait in LINES:
+        at += wait
+        out.append(at)
+    return out
 
 
 def have_ffmpeg():
@@ -82,7 +108,7 @@ def write_text_files():
     if os.path.isdir(TEXT):
         shutil.rmtree(TEXT)
     os.makedirs(TEXT)
-    for n, (line, _) in enumerate(LINES):
+    for n, (line, _, _) in enumerate(LINES):
         with open(os.path.join(TEXT, "line%02d.txt" % n), "w",
                   encoding="utf-8") as f:
             f.write(line)
@@ -97,22 +123,21 @@ def filters(reveal=True):
     parts = [
         "drawbox=x=56:y=60:w=1168:h=640:color=0x05080F:t=fill",
         "drawbox=x=56:y=60:w=1168:h=44:color=0x121A2B:t=fill",
-        "drawbox=x=84:y=76:w=13:h=13:color=0xF472B6:t=fill",
-        "drawbox=x=109:y=76:w=13:h=13:color=0xF5C451:t=fill",
-        "drawbox=x=134:y=76:w=13:h=13:color=0x4D6BFE:t=fill",
+        "drawtext=fontfile=%s:text='| o |':x=84:y=64:fontsize=22:"
+        "fontcolor=0xF472B6" % esc(FONT),
         "drawtext=fontfile=%s:text='tapehole':x=168:y=68:fontsize=20:"
         "fontcolor=0x64748B" % esc(FONT),
     ]
-    for n, (_, colour) in enumerate(LINES):
-        y = 118 + n * 26
+    for n, (_, colour, _) in enumerate(LINES):
+        y = TEXT_Y + n * TEXT_STEP
         when = ""
         if reveal:
-            when = ":enable='gte(n\\,%d)'" % TIMING[n]
+            when = ":enable='gte(n\\,%d)'" % timings()[n]
         parts.append(
             "drawtext=fontfile=%s:textfile=%s:"
-            "x=90:y=%d:fontsize=20:fontcolor=%s%s"
+            "x=%d:y=%d:fontsize=%d:fontcolor=%s%s"
             % (esc(FONT), esc(os.path.join(TEXT, "line%02d.txt" % n)),
-               y, colour, when))
+               TEXT_X, y, TEXT_SIZE, colour, when))
     return ",".join(parts)
 
 
@@ -131,7 +156,7 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     write_text_files()
 
-    total = TIMING[-1] + HOLD
+    total = timings()[-1] + HOLD
     seconds = total / FPS + 1
 
     # the still

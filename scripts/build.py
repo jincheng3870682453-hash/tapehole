@@ -17,6 +17,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENGINE = os.path.join(ROOT, "engine")
 
 sys.path.insert(0, ROOT)
+from tapehole import mark                # noqa: E402
 from tapehole import style               # noqa: E402
 
 
@@ -71,6 +72,8 @@ def main():
     inputs = os.path.abspath(args.inputs)
     tape = os.path.join(ROOT, "tape.txt")
 
+    print()
+    style.plain(mark.with_name())
     print()
     style.heading("tapehole  %s" % short_path(target))
     print()

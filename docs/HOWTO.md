@@ -29,9 +29,9 @@ The older form still works and takes more arguments:
 python scripts/build.py --target my_tool.py --inputs my_tool.inputs.json
 ```
 
-- `--target` — the Python file to record. It must have a function called
+- `--target`: the Python file to record. It must have a function called
   `run` (or name another one with `--func`).
-- `--inputs` — a JSON list of the sample values used for the recording run,
+- `--inputs`: a JSON list of the sample values used for the recording run,
   one per `input()` call, in order.
 
 Two more things the command line can do:
@@ -123,23 +123,22 @@ runtime inside the binary. It is what CI runs on every push.
 
 Open `tape.txt` after a recording. It is plain text on purpose.
 
+This is what `examples/loopcount.py` records to:
+
 ```
 SLOTS 3
-C s 6e203d20           <- "n = "
-INPUT int              <- the hole; this one wants an integer
+C s 6e203d20
+INPUT int
 STORED 0
-...
-LOADD 0                <- the answer, read back from the slot
-C i 10
-CMP >
-JMPF 42                <- one branch, when the answer says so
-...
-LOADD 1                <- the body of the loop, written down once
-LOADD 2
-OP +
-STORED 1
-...
-JMP 13                 <- and back to the top of the body
+SET 1 0
+SET 2 0
+JMPF2 < 2 0 10
+SLOTOP + 1 1 2
+INCRJMP < 2 0 1 8 10
+C s 6f7574203d
+LOADD 1
+PRINTD 2
+RET
 ```
 
 Two things make it work. `LOADD` is one: the tape says "slot 1", not the
@@ -168,7 +167,7 @@ UNREC FOR_ITER at offset 124
 ```
 
 Running into that mark stops the program with a clear message. The fix is to
-make the sample run cover that branch — or to teach the recorder the missing
+make the sample run cover that branch, or to teach the recorder the missing
 piece.
 
 ---
@@ -185,12 +184,12 @@ mark.
 
 **2. Let the gate learn from the program.** Right now the hole type comes
 from the source code at recording time. Once the engine knows how a value is
-used — multiplied, compared, added to a string — it could check that the type
+used (multiplied, compared, added to a string), it could check that the type
 still makes sense and say something useful when it does not.
 
 **3. Give the holes a face.** The program currently asks with plain text
-prompts. A form — labels, defaults, ranges, and the accepted type shown next
-to the field — is what makes this usable by someone who does not read code.
+prompts. A form (labels, defaults, ranges, and the accepted type shown next
+to the field) is what makes this usable by someone who does not read code.
 That is the shape of the product: a tool that was written once and is filled
 in many times.
 

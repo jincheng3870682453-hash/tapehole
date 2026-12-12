@@ -4,7 +4,7 @@ The long form lives in [LAUNCH.md](LAUNCH.md). This file is the quick ones:
 the posts that fit a timeline, and the descriptions that go with a video.
 
 Repository: https://github.com/jincheng3870682453-hash/tapehole
-Clip: `docs/media/demo.mp4` (14 s), `docs/media/demo.gif`, `docs/media/demo.png`
+Clip: `docs/media/demo.mp4` (13 s), `docs/media/demo.gif`, `docs/media/demo.png`
 
 ---
 
@@ -143,7 +143,7 @@ https://github.com/jincheng3870682453-hash/tapehole
 Title:
 
 ```text
-Turn a running Python program into a standalone executable — tapehole
+Turn a running Python program into a standalone executable - tapehole
 ```
 
 Description:

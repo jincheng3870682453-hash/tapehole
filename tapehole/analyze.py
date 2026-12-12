@@ -17,6 +17,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import mark                 # noqa: E402
 import recorder            # noqa: E402
 import style               # noqa: E402
 
@@ -107,6 +108,8 @@ def analyze(target, func_name, samples):
 
 
 def report(path, func_name, info):
+    style.plain(mark.with_name())
+    print()
     style.heading("%s  (%s)" % (os.path.basename(path), func_name))
     print()
     print("  the program is %d bytes of bytecode" % info["bytes"])

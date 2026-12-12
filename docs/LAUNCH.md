@@ -33,7 +33,7 @@ The title has to start with "Show HN". Keep the body short and specific. People 
 ### Title
 
 ```
-Show HN: tapehole – turn a running Python program into a standalone executable
+Show HN: tapehole - turn a running Python program into a standalone executable
 ```
 
 ### Body
@@ -230,16 +230,16 @@ the program continues. No source code, no Python runtime.
 
 ## 5. Where to post, in order
 
-1. **GitHub** — done. Description and topics are set, CI runs on three
+1. **GitHub**: done. Description and topics are set, CI runs on three
    platforms.
-2. **Hacker News** — highest ceiling, prepare for hard questions about what
+2. **Hacker News**: highest ceiling, prepare for hard questions about what
    is missing. Put the limitations in the first comment.
-3. **Reddit** — r/Python first, then r/rust.
-4. **X / Bluesky / Mastodon** — the short announcement, plus a short clip of
+3. **Reddit**: r/Python first, then r/rust.
+4. **X / Bluesky / Mastodon**: the short announcement, plus a short clip of
    the input hole rejecting a bad value.
-5. **Dev.to / blog** — a longer write-up of how the recorder decides what is
+5. **Dev.to / blog**: a longer write-up of how the recorder decides what is
    dynamic and how it keeps the jumps. Worth writing even if the thread dies.
-6. **Awesome lists** — a pull request to an "awesome-python" or "awesome-rust"
+6. **Awesome lists**: a pull request to an "awesome-python" or "awesome-rust"
    list. Small but steady traffic.
-7. **Product Hunt** — only if you also make a hosted demo. It rewards polish
+7. **Product Hunt**: only if you also make a hosted demo. It rewards polish
    and a landing page, and this project does not need either yet.

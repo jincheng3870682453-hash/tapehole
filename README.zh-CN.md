@@ -1,10 +1,17 @@
-# tapehole · 会留洞的磁带
+# tapehole - 会留洞的磁带
 
 <div align="center">
 
-<img src="assets/logo.svg" width="96" alt="tapehole" />
+<pre>
+  +-----------------------------------------+
+  |  o | o | o | o | o | o | o | o | o | o  |
+  +-----------------------------------------+
+  |                  ( o )                  |
+  +-----------------------------------------+
+                   tapehole                  
+</pre>
 
-[English](README.md) · [中文](README.zh-CN.md)
+[English](README.md) | [中文](README.zh-CN.md)
 
 [![CI](https://github.com/jincheng3870682453-hash/tapehole/actions/workflows/ci.yml/badge.svg)](https://github.com/jincheng3870682453-hash/tapehole/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/badge/release-v0.1.0-4D6BFE)](https://github.com/jincheng3870682453-hash/tapehole/releases/tag/v0.1.0)
@@ -17,18 +24,34 @@
 
 ---
 
-## 它干什么
+## 它是什么
 
-你有个 Python 脚本。现在要交给一个人，他电脑上没装 Python。
+短答案：一个 Python 编译器。你给它一个 Python 程序，它还你一个可执行文件，扔到没装 Python 的机器上照样跑。
 
-```bash
-pyinstaller --onefile your_tool.py   # 40 MB，把 CPython 一起塞进去
-nuitka your_tool.py                  # 20 MB，还是得链 CPython 的 API
-```
+Python 是解释型语言，所以上面那句话得掰开说才说得通。
 
-两个都要源码，而且都把整个解释器拖着走。
+**Python 是怎么跑的。** 你有一个 `tool.py`，你运行它。CPython 打开文件，一段一段读，然后一条指令一条指令地执行。没有提前翻译这一步。源码就躺在硬盘上，每次运行都重新干一遍同样的活。
 
-tapehole 换了个路子。它让程序跑一遍，把干过的事写下来，再编译成一个小小的 Rust 二进制。脚本问人的地方，录制结果里留的是洞，不是答案；依赖这个答案的值放进格子里，所以同一个 exe 以后还能吃不同的输入。
+**编译器是怎么跑的。** 你有一个 `tool.c`，编译器读一遍，写出 `tool.exe`，操作系统自己就能启动它。Python 里最接近编译器的两个东西是 PyInstaller 和 Nuitka，而它们真正发出去的东西是"一份 Python 加上你的程序"。所以那个文件有 20 到 40 MB。
+
+**tapehole 干的是什么。** 它让你的程序跑一遍，旁边放一个录制器看着，把跑过的指令和中间的跳转写下来。你的程序向人要东西的地方，录制结果里留的是洞，不是答案。然后录制结果被编译进一个 Rust 引擎，最后就剩一个文件。
+
+所以造它不需要源码，跑它也不需要 Python。但它不是源码到机器码的编译器。它编译的是行为：程序做过什么，不是程序写了什么。这就是这个东西的全部边界，说白了也就这一句。它适合那些形状不会变、答案也不会变的程序。
+
+| | PyInstaller / Nuitka | tapehole |
+|---|---|---|
+| 需要你的源码 | 要 | 不要 |
+| 里面塞了一份 Python | 是 | 否 |
+| 做出来多大 | 20 到 40 MB | 约 260 KB |
+| 还会问人 | 会 | 会，还查类型 |
+| 没装 Python 的机器上能跑 | 能 | 能 |
+| 逻辑改了还能用 | 能 | 不能 |
+
+---
+
+## 它干了什么
+
+它让你的程序跑一遍，把干过的事记下来。脚本向人要东西的地方，录制结果留的是洞而不是答案；依赖这个答案的值放进格子里，所以同一个二进制文件，别人填了不一样的东西，它照样能用。
 
 它还在原来那个地方问人：
 
@@ -54,16 +77,13 @@ $ echo $?
 2
 ```
 
-## 先看一遍
-
 ![编译出来的 exe 问人输入，然后挡住一个不对的数](docs/media/demo.gif)
 
-从编译、到问人、到挡住一个不是小数的数，就这一段。带声音的在
-`docs/media/demo-en.mp4`，旁边还有一条中文的。
+---
 
 ## 循环跟着答案走
 
-第一版会把控制流冻在录制那一刻：循环被摊开成一遍一遍，所以用 ```n=3``` 录的程序，你后来喂 ```5```，它还是只加三个数。
+第一版会把控制流冻在录制那一刻。循环被摊开成一遍一遍，所以用 `n=3` 录的程序，你后来喂 `5`，它还是只加三个数。
 
 现在 tape 里留着跳转。循环体只写一遍，录制结果写清楚往哪跳，所以跑几遍、走哪条分支，是程序跑起来才算的。
 
@@ -79,13 +99,15 @@ print("out =", total)
 
 | 输入 | 输出 |
 |---|---|
-| ```3``` | ```out = 3``` |
-| ```7``` | ```out = 21``` |
-| ```25``` | ```out = 300``` |
+| `3` | `out = 3` |
+| `7` | `out = 21` |
+| `25` | `out = 300` |
 
 同一个 exe，同一次录制。循环跑得更久，tape 也不会变大。
 
-## 函数也带得走
+---
+
+## 函数和列表也带得走
 
 程序调自己写的函数，也能录。函数在 tape 里占自己的一段格子，调用那条指令写清楚要去哪个函数。
 
@@ -108,7 +130,19 @@ n = 10
 fact 3628800
 ```
 
-自己调自己也行。引擎记着该回到哪儿去，调用一层就压一层，返回一层就弹一层。
+自己调自己也行。引擎记着该回到哪儿去，调用一层压一层，返回一层弹一层。
+
+列表也行。字面量、取下标、`len()`、`append()`，还有遍历列表的 `for`：
+
+```python
+prices = [10, 20, 30]
+prices[0] = prices[0] + n
+prices.append(n)
+for p in prices:
+    total = total + p
+```
+
+---
 
 ## 试一下
 
@@ -123,17 +157,19 @@ python -m tapehole run examples/demo.py        # 录一遍，就地跑起来
 ./dist/tapehole                                # Windows: dist\tapehole.exe
 ```
 
-录制那一次用的样例值放在程序旁边，```demo.py``` 就配 ```demo.inputs.json```：
+录制那一次用的样例值放在程序旁边，`demo.py` 就配 `demo.inputs.json`：
 
 ```json
 ["bob", "3", "1.5"]
 ```
 
-它不限制做出来的 exe 能接受什么。样例值放别处的话，传 ```--inputs```。
+它不限制做出来的 exe 能接受什么。样例值放别处的话，传 `--inputs`。
+
+---
 
 ## 扔掉了什么
 
-录制器读字节码，只把真干活的指令写下来。```analyze``` 能看出差多少：
+录制器读字节码，只把真干活的指令写下来。`analyze` 能看出差多少：
 
 ```
 $ python -m tapehole analyze examples/demo.py
@@ -147,44 +183,47 @@ demo.py  (run)
     66 did something
     1 did nothing at all   (RESUME 1)
 
-  the tape that comes out is 52 instructions
-  129 bytes and instructions were thrown away on the way
+  the tape that comes out is 35 instructions
+    129 bytes and instructions were thrown away on the way
 ```
 
-```RESUME``` 这种毛都不干的指令是给解释器用的，进不了 tape；夹在指令中间的
-inline cache 也一起扔了。
+`RESUME` 这种什么都不干的指令是给解释器用的，进不了 tape；夹在指令中间的 inline cache 跟着一块扔。
 
-没走过的分支会留在 tape 里——换个答案可能就走到那儿了。
+没走过的分支会留在 tape 里，换个答案可能就走到那儿了。
+
+---
 
 ## 里面是什么
 
-录制结果就是个纯文本文件，值得打开看看。
+录制结果是个纯文本文件，值得打开看看。
 
 ```
 SLOTS 3
 C s 6e203d20           <- "n = "
-INPUT int              <- 洞：要整数
+INPUT int              <- 洞: 要整数
 STORED 0
 SET 1 0
 SET 2 0
-JMPF2 < 2 0 10         <- k < n 吗？
+JMPF2 < 2 0 10         <- k < n?
 SLOTOP + 1 1 2         <- total = total + k
-INCRJMP < 2 0 1 8 10   <- k = k + 1；k 还小就再来一轮
+INCRJMP < 2 0 1 8 10   <- k = k + 1; k 还小就再来一轮
 C s 6f7574203d         <- "out ="
 LOADD 1
 PRINTD 2
 RET
 ```
 
-两件事在起作用。一是 ```LOADD``` 代替常量，tape 里写的是"0 号格子"而不是数字 4，所以同一个 exe 明天也能吃 7。二是跳转，循环体只写一遍。
+两件事在起作用。一是 `LOADD` 代替常量，tape 里写的是"0 号格子"而不是数字 4，所以同一个 exe 明天也能吃 7。二是跳转，循环体只写一遍。
 
-录制器还会把该合的合起来。```SLOTOP``` 是 ```total = total + k```，四条指令合成一条；```INCRJMP``` 把"加一"和"判断还要不要再来一轮"合成一条。循环体最后是赋值的时候，跳回去那一下由它自己带，循环体不用再单写一条跳转。
+录制器还会把该合的合起来。`SLOTOP` 是 `total = total + k`，四条指令合成一条；`INCRJMP` 把"加一"和"判断还要不要再来一轮"合成一条。循环体最后是赋值的时候，跳回去那一下由它自己带，循环体不用再单写一条跳转。
 
 干活的是三个文件：
 
-- ```tapehole/recorder.py``` 让程序跑一遍，用 ```sys.monitoring``` 盯着，把它的跳转结构写下来。来自人的值放进编号格子。
-- ```engine/build.rs``` 用 ```include_str!``` 把录制结果编进二进制，所以旁边不用再放文件。
-- ```engine/src/main.rs``` 是引擎，用程序计数器走录制内容。每遇到 ```INPUT``` 读一行、验类型，不合就退出码 2 停掉。
+- `tapehole/recorder.py` 让程序跑一遍，用 `sys.monitoring` 盯着，把它的跳转结构写下来。来自人的值放进编号格子。
+- `engine/build.rs` 用 `include_str!` 把录制结果编进二进制，所以旁边不用再放文件。
+- `engine/src/main.rs` 是引擎，用程序计数器走录制内容。每遇到 `INPUT` 读一行、验类型，不合就退出码 2 停掉。
+
+---
 
 ## 类型以后再改
 
@@ -204,7 +243,9 @@ hello zoe
 total = 7.5
 ```
 
-不用重录，不用重新编译。```./dist/tapehole --show-types``` 能看现在每个洞收什么。
+不用重录，不用重新编译。`./dist/tapehole --show-types` 能看现在每个洞收什么。
+
+---
 
 ## 有多快
 
@@ -216,9 +257,15 @@ total = 7.5
 | 紧循环，2000 万轮 | 0.737 秒 | 0.176 秒 | 快 4.2 倍 |
 | for 循环，2000 万轮 | 0.515 秒 | 0.149 秒 | 快 3.5 倍 |
 
-```python scripts/bench.py``` 可以在你机器上跑一遍。
+```bash
+python scripts/bench.py
+```
+
+可以在你机器上跑一遍。
 
 上面那个循环，一轮就两条指令：一条做加法，一条加一并决定要不要再来一轮。两条都不碰栈。
+
+---
 
 ## 现在到什么程度
 
@@ -227,31 +274,38 @@ total = 7.5
 | | |
 |---|---|
 | EXE 大小 | 约 260 KB |
-| 二进制里 ```python```、```PYTHONHOME```、```libpython```、```site-packages``` | 0 |
+| 二进制里 `python`、`PYTHONHOME`、`libpython`、`site-packages` | 0 |
 | 输出和原程序比 | 字节级一致，含换行符和 UTF-8 中文 |
 | 在别的工作目录运行 | 可以 |
-| PATH 只留 ```C:\Windows\System32``` | 可以 |
-| 非法输入 | 拦下，退出码 ```2``` |
+| PATH 只留 `C:\Windows\System32` | 可以 |
+| 非法输入 | 拦下，退出码 `2` |
 | 循环次数和分支跟着答案走 | 是 |
 | 程序自己写的函数 | 录得进去，递归也行 |
+| 列表 | 录得进去，`len`、`append`、下标、`for` 都有 |
 | 比原程序快多少 | 3 倍到 6 倍 |
 | 循环跑更多次时 tape 的大小 | 不变 |
 
-换行符跟平台走，跟 Python 自己的 ```print``` 一个规矩：Windows 用 CRLF，Linux 和 macOS 用 LF。所以在任何平台上输出都对得上，不只是在某一个系统上。
+换行符跟平台走，跟 Python 自己的 `print` 一个规矩：Windows 用 CRLF，Linux 和 macOS 用 LF。所以在任何平台上输出都对得上，不只是在某一个系统上。
+
+---
 
 ## 还不行的地方
 
 字典、类、异常处理，还有列表推导式、切片、元组，以及调用另一个文件里的函数。这些录制器会报错停下，而不是默默算错。
 
-条件不可能变的分支，比如 ```if 3 > 5```，tape 里只写它唯一可能走的那条。条件是死的，答案也不会变。
+条件不可能变的分支，比如 `if 3 > 5`，tape 里只写它唯一可能走的那条。条件是死的，答案也不会变。
 
-某个分支要用录制器翻译不了的代码，而样例那一次从没走过，tape 会给它标一个 ```UNREC```。真走到那儿，程序带着一句说明停下。
+某个分支要用录制器翻译不了的代码，而样例那一次从没走过，tape 会给它标一个 `UNREC`。真走到那儿，程序带着一句说明停下。
+
+---
 
 ## 相关的旧东西
 
-零件都是旧的。底下的理论是偏求值（Ershov 1971）：把已知的部分算掉，剩下的留成残差程序。PyPy 的 tracing JIT 干的是类似的事，它把控制流烤死了。```torch.jit.trace``` 冻控制流的原因和这个项目以前一样。
+零件都是旧的。底下的理论是偏求值（Ershov 1971）：把已知的部分算掉，剩下的留成残差程序。PyPy 的 tracing JIT 干的是类似的事，它把控制流烤死了。`torch.jit.trace` 冻控制流的原因和这个项目以前一样。
 
 组合是我没找到现成的东西：不要源码、不要 Python 运行时、输入处留着口子、边界上做类型检查。你要是知道已经有人做了，麻烦开个 issue。
+
+---
 
 ## 许可证
 

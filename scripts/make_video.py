@@ -17,6 +17,9 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MEDIA = os.path.join(ROOT, "docs", "media")
 
+sys.path.insert(0, ROOT)
+from tapehole import mark                # noqa: E402
+
 WIDTH = 1280
 HEIGHT = 720
 FPS = 30
@@ -43,6 +46,16 @@ TERM_STEP = 30
 TERM_SIZE = 20
 BAR_Y = 520
 BAR_H = 150
+
+
+def end_slide():
+    """The last picture: the mark, drawn in plain characters."""
+    lines = [("", OUT_C)]
+    for row in mark.with_name().split("\n"):
+        lines.append((row, CMD))
+    lines.append(("", OUT_C))
+    lines.append(("github.com/jincheng3870682453-hash/tapehole", OK))
+    return lines
 
 
 def slides(lang):
@@ -129,11 +142,7 @@ def slides(lang):
             ("", OUT_C),
             ("it stops, it does not guess", DIM),
         ]
-        end = [
-            ("tapehole", CMD),
-            ("", OUT_C),
-            ("github.com/jincheng3870682453-hash/tapehole", OK),
-        ]
+        end = end_slide()
     else:
         build = [
             ("$ pyinstaller --onefile your_tool.py", CMD),
@@ -212,11 +221,7 @@ def slides(lang):
             ("", OUT_C),
             ("it stops, it does not guess", DIM),
         ]
-        end = [
-            ("tapehole", CMD),
-            ("", OUT_C),
-            ("github.com/jincheng3870682453-hash/tapehole", OK),
-        ]
+        end = end_slide()
     return [build, route, hole, slots, rust, size, ask, check, refuse, rounds,
             same, missing, stop, end]
 
@@ -261,9 +266,8 @@ def slide_filter(lines, caption, font, work, cjk):
         % (WIN_X, WIN_Y, WIN_W, WIN_H),
         "drawbox=x=%d:y=%d:w=%d:h=40:color=0x121A2B:t=fill"
         % (WIN_X, WIN_Y, WIN_W),
-        "drawbox=x=84:y=112:w=13:h=13:color=0xF472B6:t=fill",
-        "drawbox=x=109:y=112:w=13:h=13:color=0xF5C451:t=fill",
-        "drawbox=x=134:y=112:w=13:h=13:color=0x4D6BFE:t=fill",
+        "drawtext=fontfile=%s:text='| o |':x=84:y=100:fontsize=22:"
+        "fontcolor=0xF472B6" % esc(font),
         "drawtext=fontfile=%s:text='tapehole':x=168:y=104:fontsize=20:"
         "fontcolor=0x64748B" % esc(font),
     ]
