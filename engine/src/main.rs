@@ -272,6 +272,18 @@ impl Arith {
             (Arith::Mul, Value::I(x), Value::I(y)) => Value::I(x * y),
             (Arith::FloorDiv, Value::I(x), Value::I(y)) => Value::I(floor_div(*x, *y)),
             (Arith::Mod, Value::I(x), Value::I(y)) => Value::I(floor_mod(*x, *y)),
+            (Arith::Add, Value::S(x), Value::S(y)) => {
+                let mut out = x.to_string();
+                out.push_str(y);
+                Value::S(Rc::from(out.as_str()))
+            }
+            (Arith::Mul, Value::S(x), Value::I(n)) | (Arith::Mul, Value::I(n), Value::S(x)) => {
+                if *n < 0 {
+                    eprintln!("[engine] a text cannot be repeated a negative number of times");
+                    stop(2);
+                }
+                Value::S(Rc::from(x.repeat(*n as usize).as_str()))
+            }
             _ => {
                 let x = to_f(a);
                 let y = to_f(b);
@@ -479,6 +491,24 @@ enum Op {
     Op1cCmp(Arith, Cmp, usize, i64, i64),
     /// call a function: the arguments go into its own slots, then jump
     Call(usize, usize, usize),
+    /// not the value on top of the stack
+    Not,
+    /// the number on top of the stack, turned around
+    Neg,
+    /// copy the top n values
+    Dup(usize),
+    /// the value on top of the stack as a yes or no
+    ToBool,
+    /// the value on top of the stack as text
+    Format,
+    /// join n values into one piece of text
+    Concat(usize),
+    /// whether the value under the top one is in the top one
+    Contains,
+    /// call a function that is built into the engine
+    CallFn(String, usize),
+    /// call a method that is built into the engine
+    Method(String, usize),
     Unrec(String),
     Ret,
 }
@@ -680,12 +710,13 @@ fn place(idx: &Value) -> i64 {
     }
 }
 
-/// How many things a list holds.
+/// How many things a list holds, or how many letters a text has.
 fn length_of(list: &Value) -> i64 {
     match list {
         Value::L(l) => l.borrow().len() as i64,
+        Value::S(s) => s.chars().count() as i64,
         _ => {
-            eprintln!("[engine] only a list has a length");
+            eprintln!("[engine] only a list or a text has a length");
             stop(2);
         }
     }
@@ -845,6 +876,25 @@ fn parse_tape(text: &str) -> Result<Vec<Op>, String> {
             "LEN" => Op::Len,
             "APPEND" => Op::Append,
             "ITER" => Op::Iter,
+            "NOT" => Op::Not,
+            "NEG" => Op::Neg,
+            "DUP" => Op::Dup(number(arg, "count")?),
+            "TOBOOL" => Op::ToBool,
+            "FORMAT" => Op::Format,
+            "CONCAT" => Op::Concat(number(arg, "count")?),
+            "CONTAINS" => Op::Contains,
+            "CALLFN" => {
+                let mut p = arg.splitn(2, ' ');
+                let name = p.next().unwrap_or("").trim().to_string();
+                let n = number(p.next().unwrap_or("").trim(), "argument count")?;
+                Op::CallFn(name, n)
+            }
+            "METHOD" => {
+                let mut p = arg.splitn(2, ' ');
+                let name = p.next().unwrap_or("").trim().to_string();
+                let n = number(p.next().unwrap_or("").trim(), "argument count")?;
+                Op::Method(name, n)
+            }
             "FORITER" => Op::ForIter(jump(&at, arg)?),
             "JMP" => Op::Jmp(jump(&at, arg)?),
             "JMPF" => Op::JmpFalse(jump(&at, arg)?),
@@ -1202,16 +1252,558 @@ fn parse_const(arg: &str) -> Result<Value, String> {
     })
 }
 
-/// A jump needs a yes or no value. Anything else means a broken tape.
-fn truthy(v: &Value) -> Option<bool> {
+/// Whether a value counts as true, the way Python says it.
+///
+/// Nothing is not true, zero is not true, an empty text is not true and
+/// an empty list is not true. Everything else is.
+fn truthy(v: &Value) -> bool {
     match v {
-        Value::B(b) => Some(*b),
-        _ => None,
+        Value::B(b) => *b,
+        Value::I(i) => *i != 0,
+        Value::F(f) => *f != 0.0,
+        Value::S(s) => !s.is_empty(),
+        Value::L(l) => !l.borrow().is_empty(),
+        Value::LI(_) => true,
+        Value::R(_) => true,
+        Value::N => false,
     }
 }
 
 /// The type check the interceptor performs when the program converts a value
 /// that was typed earlier.
+/// A text with the first letter of every word in capitals, the way Python
+/// writes a title.
+fn title_case(s: &str) -> String {
+    let mut out = String::new();
+    let mut start_of_word = true;
+    for c in s.chars() {
+        if c.is_alphabetic() {
+            if start_of_word {
+                out.extend(c.to_uppercase());
+            } else {
+                out.extend(c.to_lowercase());
+            }
+            start_of_word = false;
+        } else {
+            out.push(c);
+            start_of_word = true;
+        }
+    }
+    out
+}
+
+/// The name of the kind of a value, the way Python says it.
+fn kind_of(v: &Value) -> &'static str {
+    match v {
+        Value::I(_) => "int",
+        Value::F(_) => "float",
+        Value::B(_) => "bool",
+        Value::S(_) => "str",
+        Value::R(_) => "range",
+        Value::L(_) => "list",
+        Value::LI(_) => "list_iterator",
+        Value::N => "NoneType",
+    }
+}
+
+/// Two values that count as the same, even when one of them is a whole
+/// number and the other a decimal.
+fn same_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::I(x), Value::F(y)) => (*x as f64) == *y,
+        (Value::F(x), Value::I(y)) => *x == (*y as f64),
+        _ => a == b,
+    }
+}
+
+/// Whether a list holds a thing, or whether a text holds a text.
+fn holds(container: &Value, item: &Value) -> bool {
+    match container {
+        Value::L(l) => l.borrow().iter().any(|v| same_value(v, item)),
+        Value::S(s) => match item {
+            Value::S(t) => s.contains(t.as_ref()),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// How two values stand in order to each other.
+fn order(a: &Value, b: &Value) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a, b) {
+        (Value::S(x), Value::S(y)) => x.cmp(y),
+        (Value::I(x), Value::I(y)) => x.cmp(y),
+        _ => {
+            let x = to_f(a);
+            let y = to_f(b);
+            x.partial_cmp(&y).unwrap_or(Ordering::Equal)
+        }
+    }
+}
+
+/// Two values added together, the way Python adds them.
+fn add_values(a: &Value, b: &Value) -> Value {
+    match (a, b) {
+        (Value::I(x), Value::I(y)) => Value::I(x + y),
+        (Value::S(x), Value::S(y)) => {
+            let mut out = x.to_string();
+            out.push_str(y);
+            Value::S(Rc::from(out.as_str()))
+        }
+        _ => Value::F(to_f(a) + to_f(b)),
+    }
+}
+
+/// A number rounded the way Python rounds it: a half goes to the even
+/// number next to it.
+fn round_half_even(x: f64, places: i64) -> f64 {
+    let factor = 10f64.powi(places as i32);
+    let scaled = x * factor;
+    let floor = scaled.floor();
+    let rest = scaled - floor;
+    let rounded = if rest > 0.5 {
+        floor + 1.0
+    } else if rest < 0.5 {
+        floor
+    } else if (floor as i64) % 2 == 0 {
+        floor
+    } else {
+        floor + 1.0
+    };
+    rounded / factor
+}
+
+/// The functions the engine knows without being told.
+fn call_fn(name: &str, args: &[Value]) -> Result<Value, String> {
+    let first = args.first().cloned().unwrap_or(Value::N);
+    match name {
+        "abs" => match first {
+            Value::I(i) => Ok(Value::I(i.abs())),
+            Value::F(f) => Ok(Value::F(f.abs())),
+            other => Err(format!("abs does not work on a {}", kind_of(&other))),
+        },
+        "round" => {
+            let places = match args.get(1) {
+                None => 0,
+                Some(Value::I(n)) => *n,
+                Some(Value::F(f)) => *f as i64,
+                Some(other) => return Err(format!("round does not work on a {}", kind_of(other))),
+            };
+            match first {
+                Value::I(i) => Ok(Value::I(round_half_even(i as f64, 0) as i64)),
+                Value::F(f) => {
+                    if places == 0 {
+                        Ok(Value::I(round_half_even(f, 0) as i64))
+                    } else {
+                        Ok(Value::F(round_half_even(f, places)))
+                    }
+                }
+                other => Err(format!("round does not work on a {}", kind_of(&other))),
+            }
+        }
+        "min" | "max" => {
+            let things: Vec<Value> = if args.len() == 1 {
+                match &first {
+                    Value::L(l) => l.borrow().clone(),
+                    other => return Err(format!("{} does not work on a {}", name, kind_of(other))),
+                }
+            } else {
+                args.to_vec()
+            };
+            if things.is_empty() {
+                return Err(format!("{} of nothing", name));
+            }
+            let mut best = things[0].clone();
+            for v in things.iter().skip(1) {
+                let better = if name == "min" {
+                    order(v, &best) == std::cmp::Ordering::Less
+                } else {
+                    order(v, &best) != std::cmp::Ordering::Less
+                };
+                if better {
+                    best = v.clone();
+                }
+            }
+            Ok(best)
+        }
+        "sum" => match args.first() {
+            Some(Value::L(l)) => {
+                let things = l.borrow().clone();
+                let mut total = Value::I(0);
+                for v in things {
+                    total = add_values(&total, &v);
+                }
+                Ok(total)
+            }
+            Some(other) => Err(format!("sum does not work on a {}", kind_of(other))),
+            None => Err("sum needs a list".to_string()),
+        },
+        "bool" => Ok(Value::B(truthy(&first))),
+        "str" => Ok(Value::S(Rc::from(fmt_value(&first).as_str()))),
+        "type" => Ok(Value::S(Rc::from(
+            format!("<class '{}'>", kind_of(&first)).as_str(),
+        ))),
+        "ord" => match &first {
+            Value::S(t) => match t.chars().next() {
+                Some(c) => Ok(Value::I(c as i64)),
+                None => Err("ord of an empty text".to_string()),
+            },
+            other => Err(format!("ord does not work on a {}", kind_of(other))),
+        },
+        "chr" => match &first {
+            Value::I(n) => match char::from_u32(*n as u32) {
+                Some(c) => Ok(Value::S(Rc::from(c.to_string().as_str()))),
+                None => Err("chr of a number that is not a letter".to_string()),
+            },
+            other => Err(format!("chr does not work on a {}", kind_of(other))),
+        },
+        "sorted" => match &first {
+            Value::L(l) => {
+                let mut things = l.borrow().clone();
+                things.sort_by(|a, b| order(a, b));
+                Ok(Value::L(Rc::new(RefCell::new(things))))
+            }
+            other => Err(format!("sorted does not work on a {}", kind_of(other))),
+        },
+        other => Err(format!("the engine does not know the function {}", other)),
+    }
+}
+
+/// The methods a value knows.
+fn call_method(name: &str, recv: &Value, args: &[Value]) -> Result<Value, String> {
+    match recv {
+        Value::S(s) => text_method(name, s, args),
+        Value::L(l) => list_method(name, l, args),
+        other => Err(format!(
+            "the engine does not know that method on a {}",
+            kind_of(other)
+        )),
+    }
+}
+
+/// The methods a piece of text knows.
+fn text_method(name: &str, s: &str, args: &[Value]) -> Result<Value, String> {
+    let mut out;
+    match name {
+        "upper" => out = Value::S(Rc::from(s.to_uppercase().as_str())),
+        "lower" => out = Value::S(Rc::from(s.to_lowercase().as_str())),
+        "title" => out = Value::S(Rc::from(title_case(s).as_str())),
+        "capitalize" => {
+            let mut chars = s.chars();
+            let head: String = match chars.next() {
+                Some(c) => c.to_uppercase().collect(),
+                None => String::new(),
+            };
+            let tail = chars.as_str().to_lowercase();
+            out = Value::S(Rc::from((head + &tail).as_str()));
+        }
+        "strip" | "lstrip" | "rstrip" => {
+            let letters: Option<Vec<char>> = match args.first() {
+                None => None,
+                Some(Value::S(t)) => Some(t.chars().collect()),
+                Some(other) => {
+                    return Err(format!("this method does not work on a {}", kind_of(other)))
+                }
+            };
+            let piece = match &letters {
+                None => {
+                    if name == "strip" {
+                        s.trim()
+                    } else if name == "lstrip" {
+                        s.trim_start()
+                    } else {
+                        s.trim_end()
+                    }
+                }
+                Some(chars) => {
+                    if name == "strip" {
+                        s.trim_matches(|c| chars.contains(&c))
+                    } else if name == "lstrip" {
+                        s.trim_start_matches(|c| chars.contains(&c))
+                    } else {
+                        s.trim_end_matches(|c| chars.contains(&c))
+                    }
+                }
+            };
+            out = Value::S(Rc::from(piece));
+        }
+        "split" | "rsplit" => {
+            let sep: Option<String> = match args.first() {
+                None => None,
+                Some(Value::S(t)) => Some(t.to_string()),
+                Some(other) => {
+                    return Err(format!("this method does not work on a {}", kind_of(other)))
+                }
+            };
+            let mut parts: Vec<String> = match &sep {
+                None => s.split_whitespace().map(|x| x.to_string()).collect(),
+                Some(sep) => s.split(sep.as_str()).map(|x| x.to_string()).collect(),
+            };
+            if name == "rsplit" {
+                parts.reverse();
+            }
+            let things: Vec<Value> = parts
+                .into_iter()
+                .map(|p| Value::S(Rc::from(p.as_str())))
+                .collect();
+            out = Value::L(Rc::new(RefCell::new(things)));
+        }
+        "join" => {
+            let things = match args.first() {
+                Some(Value::L(l)) => l.borrow().clone(),
+                Some(other) => return Err(format!("join does not work on a {}", kind_of(other))),
+                None => return Err("join needs a list".to_string()),
+            };
+            let mut piece = String::new();
+            for (i, v) in things.iter().enumerate() {
+                if i > 0 {
+                    piece.push_str(s);
+                }
+                match v {
+                    Value::S(t) => piece.push_str(t),
+                    other => return Err(format!("join does not work on a {}", kind_of(other))),
+                }
+            }
+            out = Value::S(Rc::from(piece.as_str()));
+        }
+        "replace" => {
+            let old = match args.first() {
+                Some(Value::S(t)) => t.to_string(),
+                Some(other) => {
+                    return Err(format!("this method does not work on a {}", kind_of(other)))
+                }
+                None => return Err("replace needs two arguments".to_string()),
+            };
+            let new = match args.get(1) {
+                Some(Value::S(t)) => t.to_string(),
+                Some(other) => {
+                    return Err(format!("this method does not work on a {}", kind_of(other)))
+                }
+                None => return Err("replace needs two arguments".to_string()),
+            };
+            out = Value::S(Rc::from(s.replace(&old, &new).as_str()));
+        }
+        "find" | "rfind" => {
+            let needle = match args.first() {
+                Some(Value::S(t)) => t.to_string(),
+                Some(other) => {
+                    return Err(format!("this method does not work on a {}", kind_of(other)))
+                }
+                None => return Err("find needs a text".to_string()),
+            };
+            let at = if name == "find" {
+                s.find(&needle)
+            } else {
+                s.rfind(&needle)
+            };
+            out = Value::I(match at {
+                Some(byte) => s[..byte].chars().count() as i64,
+                None => -1,
+            });
+        }
+        "count" => {
+            let needle = match args.first() {
+                Some(Value::S(t)) => t.to_string(),
+                Some(other) => {
+                    return Err(format!("this method does not work on a {}", kind_of(other)))
+                }
+                None => return Err("count needs a text".to_string()),
+            };
+            out = Value::I(s.matches(&needle).count() as i64);
+        }
+        "startswith" | "endswith" => {
+            let needle = match args.first() {
+                Some(Value::S(t)) => t.to_string(),
+                Some(other) => {
+                    return Err(format!("this method does not work on a {}", kind_of(other)))
+                }
+                None => return Err("this method needs a text".to_string()),
+            };
+            let yes = if name == "startswith" {
+                s.starts_with(&needle)
+            } else {
+                s.ends_with(&needle)
+            };
+            out = Value::B(yes);
+        }
+        "zfill" => {
+            let width = match args.first() {
+                Some(Value::I(n)) => *n,
+                Some(Value::F(f)) => *f as i64,
+                Some(other) => {
+                    return Err(format!("this method does not work on a {}", kind_of(other)))
+                }
+                None => return Err("zfill needs a number".to_string()),
+            };
+            let piece = if (s.chars().count() as i64) < width {
+                let mut p = String::new();
+                let sign = s.starts_with('-') || s.starts_with('+');
+                for _ in 0..(width - s.chars().count() as i64) {
+                    p.push('0');
+                }
+                if sign {
+                    let mut c = s.chars();
+                    let head = c.next().unwrap_or(' ');
+                    p.push(head);
+                    p.push_str(c.as_str());
+                } else {
+                    p.push_str(s);
+                }
+                p
+            } else {
+                s.to_string()
+            };
+            out = Value::S(Rc::from(piece.as_str()));
+        }
+        "removeprefix" => {
+            let needle = match args.first() {
+                Some(Value::S(t)) => t.to_string(),
+                Some(other) => {
+                    return Err(format!("this method does not work on a {}", kind_of(other)))
+                }
+                None => return Err("removeprefix needs a text".to_string()),
+            };
+            out = Value::S(Rc::from(s.strip_prefix(&needle).unwrap_or(s)));
+        }
+        "removesuffix" => {
+            let needle = match args.first() {
+                Some(Value::S(t)) => t.to_string(),
+                Some(other) => {
+                    return Err(format!("this method does not work on a {}", kind_of(other)))
+                }
+                None => return Err("removesuffix needs a text".to_string()),
+            };
+            out = Value::S(Rc::from(s.strip_suffix(&needle).unwrap_or(s)));
+        }
+        "isdigit" => out = Value::B(!s.is_empty() && s.chars().all(|c| c.is_ascii_digit())),
+        "isalpha" => out = Value::B(!s.is_empty() && s.chars().all(|c| c.is_alphabetic())),
+        "isspace" => out = Value::B(!s.is_empty() && s.chars().all(|c| c.is_whitespace())),
+        "isupper" => {
+            out = Value::B(
+                s.chars().any(|c| c.is_uppercase())
+                    && s.chars()
+                        .filter(|c| c.is_alphabetic())
+                        .all(|c| c.is_uppercase()),
+            )
+        }
+        "islower" => {
+            out = Value::B(
+                s.chars().any(|c| c.is_lowercase())
+                    && s.chars()
+                        .filter(|c| c.is_alphabetic())
+                        .all(|c| c.is_lowercase()),
+            )
+        }
+        other => {
+            return Err(format!(
+                "the engine does not know that method on a text: {}",
+                other
+            ))
+        }
+    }
+    Ok(out)
+}
+
+/// The methods a list knows.
+fn list_method(name: &str, l: &List, args: &[Value]) -> Result<Value, String> {
+    let out = match name {
+        "append" => {
+            let v = args.first().cloned().unwrap_or(Value::N);
+            l.borrow_mut().push(v);
+            Value::N
+        }
+        "insert" => {
+            let at = match args.first() {
+                Some(Value::I(i)) => *i,
+                Some(Value::F(f)) => *f as i64,
+                _ => 0,
+            };
+            let v = args.get(1).cloned().unwrap_or(Value::N);
+            let mut things = l.borrow_mut();
+            let at = if at < 0 {
+                (things.len() as i64 + at).max(0) as usize
+            } else {
+                (at as usize).min(things.len())
+            };
+            things.insert(at, v);
+            Value::N
+        }
+        "pop" => {
+            let mut things = l.borrow_mut();
+            if things.is_empty() {
+                return Err("pop on an empty list".to_string());
+            }
+            let at = match args.first() {
+                Some(Value::I(i)) => *i,
+                Some(Value::F(f)) => *f as i64,
+                _ => -1,
+            };
+            let at = if at < 0 { things.len() as i64 + at } else { at };
+            if at < 0 || at as usize >= things.len() {
+                return Err("pop on a list that is too short".to_string());
+            }
+            things.remove(at as usize)
+        }
+        "remove" => {
+            let v = args.first().cloned().unwrap_or(Value::N);
+            let mut things = l.borrow_mut();
+            match things.iter().position(|x| same_value(x, &v)) {
+                Some(at) => {
+                    things.remove(at);
+                    Value::N
+                }
+                None => return Err("the list does not hold that".to_string()),
+            }
+        }
+        "clear" => {
+            l.borrow_mut().clear();
+            Value::N
+        }
+        "extend" => match args.first() {
+            Some(Value::L(o)) => {
+                let more = o.borrow().clone();
+                l.borrow_mut().extend(more);
+                Value::N
+            }
+            Some(other) => return Err(format!("extend does not work on a {}", kind_of(other))),
+            None => return Err("extend needs a list".to_string()),
+        },
+        "count" => {
+            let v = args.first().cloned().unwrap_or(Value::N);
+            let n = l.borrow().iter().filter(|x| same_value(x, &v)).count();
+            Value::I(n as i64)
+        }
+        "index" => {
+            let v = args.first().cloned().unwrap_or(Value::N);
+            match l.borrow().iter().position(|x| same_value(x, &v)) {
+                Some(at) => Value::I(at as i64),
+                None => return Err("the list does not hold that".to_string()),
+            }
+        }
+        "reverse" => {
+            l.borrow_mut().reverse();
+            Value::N
+        }
+        "sort" => {
+            let mut things = l.borrow_mut();
+            things.sort_by(|a, b| order(a, b));
+            Value::N
+        }
+        "copy" => {
+            let things = l.borrow().clone();
+            Value::L(Rc::new(RefCell::new(things)))
+        }
+        other => {
+            return Err(format!(
+                "the engine does not know that method on a list: {}",
+                other
+            ))
+        }
+    };
+    Ok(out)
+}
+
 fn parse_int(raw: &str) -> Result<Value, String> {
     match raw.trim().parse::<i64>() {
         Ok(v) => Ok(Value::I(v)),
@@ -1512,6 +2104,83 @@ fn main() {
                 let list = stack.pop().unwrap_or(Value::N);
                 add_to(&list, val);
                 stack.push(Value::N);
+            }
+            Op::Not => {
+                let v = stack.pop().unwrap_or(Value::N);
+                stack.push(Value::B(!truthy(&v)));
+            }
+            Op::Neg => {
+                let v = stack.pop().unwrap_or(Value::N);
+                stack.push(match v {
+                    Value::I(i) => Value::I(-i),
+                    Value::F(f) => Value::F(-f),
+                    other => {
+                        eprintln!("[engine] a {} cannot be turned around", kind_of(&other));
+                        stop(2);
+                    }
+                });
+            }
+            Op::Dup(n) => {
+                let n = *n;
+                if n > 0 {
+                    let take = stack.len().saturating_sub(n);
+                    let extra: Vec<Value> = stack[take..].to_vec();
+                    stack.extend(extra);
+                }
+            }
+            Op::ToBool => {
+                let v = stack.pop().unwrap_or(Value::N);
+                stack.push(Value::B(truthy(&v)));
+            }
+            Op::Format => {
+                let v = stack.pop().unwrap_or(Value::N);
+                stack.push(Value::S(Rc::from(fmt_value(&v).as_str())));
+            }
+            Op::Concat(n) => {
+                let mut parts = Vec::with_capacity(*n);
+                for _ in 0..*n {
+                    parts.push(stack.pop().unwrap_or(Value::N));
+                }
+                parts.reverse();
+                let mut piece = String::new();
+                for v in parts {
+                    piece.push_str(&fmt_value(&v));
+                }
+                stack.push(Value::S(Rc::from(piece.as_str())));
+            }
+            Op::Contains => {
+                let container = stack.pop().unwrap_or(Value::N);
+                let item = stack.pop().unwrap_or(Value::N);
+                stack.push(Value::B(holds(&container, &item)));
+            }
+            Op::CallFn(name, n) => {
+                let mut args = Vec::with_capacity(*n);
+                for _ in 0..*n {
+                    args.push(stack.pop().unwrap_or(Value::N));
+                }
+                args.reverse();
+                match call_fn(name, &args) {
+                    Ok(v) => stack.push(v),
+                    Err(e) => {
+                        eprintln!("[engine] {}", e);
+                        stop(2);
+                    }
+                }
+            }
+            Op::Method(name, n) => {
+                let mut args = Vec::with_capacity(*n);
+                for _ in 0..*n {
+                    args.push(stack.pop().unwrap_or(Value::N));
+                }
+                args.reverse();
+                let recv = stack.pop().unwrap_or(Value::N);
+                match call_method(name, &recv, &args) {
+                    Ok(v) => stack.push(v),
+                    Err(e) => {
+                        eprintln!("[engine] {}", e);
+                        stop(2);
+                    }
+                }
             }
             Op::Iter => {
                 let v = stack.pop().unwrap_or(Value::N);
@@ -1925,30 +2594,16 @@ fn main() {
             }
             Op::JmpFalse(target) => {
                 let v = stack.pop().unwrap_or(Value::N);
-                match truthy(&v) {
-                    Some(false) => {
-                        pc = *target;
-                        continue;
-                    }
-                    Some(true) => {}
-                    None => {
-                        eprintln!("[engine] a jump needs a yes or no value");
-                        stop(2);
-                    }
+                if !truthy(&v) {
+                    pc = *target;
+                    continue;
                 }
             }
             Op::JmpTrue(target) => {
                 let v = stack.pop().unwrap_or(Value::N);
-                match truthy(&v) {
-                    Some(true) => {
-                        pc = *target;
-                        continue;
-                    }
-                    Some(false) => {}
-                    None => {
-                        eprintln!("[engine] a jump needs a yes or no value");
-                        stop(2);
-                    }
+                if truthy(&v) {
+                    pc = *target;
+                    continue;
                 }
             }
             Op::Unrec(text) => {
@@ -2180,6 +2835,85 @@ mod tests {
     }
 
     #[test]
+    fn the_new_instructions_are_parsed() {
+        let tape = "SLOTS 2
+NOT
+DUP 1
+TOBOOL
+FORMAT
+CONCAT 3
+CONTAINS
+CALLFN abs 1
+METHOD upper 0
+RET
+";
+        let prog = parse_tape(tape).unwrap();
+        assert!(matches!(prog[1], Op::Not));
+        assert!(matches!(prog[2], Op::Dup(1)));
+        assert!(matches!(prog[3], Op::ToBool));
+        assert!(matches!(prog[4], Op::Format));
+        assert!(matches!(prog[5], Op::Concat(3)));
+        assert!(matches!(prog[6], Op::Contains));
+        assert!(matches!(prog[7], Op::CallFn(ref n, 1) if n == "abs"));
+        assert!(matches!(prog[8], Op::Method(ref n, 0) if n == "upper"));
+    }
+
+    #[test]
+    fn a_text_can_be_added_to_a_text() {
+        let a = Value::S(Rc::from("ab"));
+        let b = Value::S(Rc::from("cd"));
+        assert_eq!(Arith::Add.apply(&a, &b), Value::S(Rc::from("abcd")));
+    }
+
+    #[test]
+    fn the_engine_knows_a_few_functions() {
+        assert_eq!(call_fn("abs", &[Value::I(-3)]).unwrap(), Value::I(3));
+        assert_eq!(call_fn("round", &[Value::F(2.5)]).unwrap(), Value::I(2));
+        assert_eq!(call_fn("round", &[Value::F(3.5)]).unwrap(), Value::I(4));
+        assert_eq!(call_fn("bool", &[Value::I(0)]).unwrap(), Value::B(false));
+        assert_eq!(
+            call_fn("type", &[Value::I(1)]).unwrap(),
+            Value::S(Rc::from("<class 'int'>"))
+        );
+    }
+
+    #[test]
+    fn the_engine_knows_a_few_methods() {
+        let text = Value::S(Rc::from(" Bob "));
+        assert_eq!(
+            call_method("upper", &text, &[]).unwrap(),
+            Value::S(Rc::from(" BOB "))
+        );
+        assert_eq!(
+            call_method("strip", &text, &[]).unwrap(),
+            Value::S(Rc::from("Bob"))
+        );
+        assert_eq!(
+            call_method(
+                "split",
+                &Value::S(Rc::from("a,b")),
+                &[Value::S(Rc::from(","))]
+            )
+            .unwrap(),
+            Value::L(Rc::new(RefCell::new(vec![
+                Value::S(Rc::from("a")),
+                Value::S(Rc::from("b"))
+            ])))
+        );
+    }
+
+    #[test]
+    fn a_list_can_be_looked_in() {
+        let list = Value::L(Rc::new(RefCell::new(vec![Value::I(1), Value::I(2)])));
+        assert!(holds(&list, &Value::I(2)));
+        assert!(!holds(&list, &Value::I(3)));
+        assert!(holds(
+            &Value::S(Rc::from("banana")),
+            &Value::S(Rc::from("an"))
+        ));
+    }
+
+    #[test]
     fn the_short_instructions_are_parsed() {
         let tape = "SLOTS 2\nMOVE 1 0\nSET 1 5\nPRINTD 2\nJMPF2 < 1 0 7\nJMPT2 < 1 0 6\nRET\n";
         let prog = parse_tape(tape).unwrap();
@@ -2222,9 +2956,16 @@ mod tests {
 
     #[test]
     fn a_jump_needs_a_yes_or_no_value() {
-        assert_eq!(truthy(&Value::B(true)), Some(true));
-        assert_eq!(truthy(&Value::B(false)), Some(false));
-        assert_eq!(truthy(&Value::I(1)), None);
+        assert!(truthy(&Value::B(true)));
+        assert!(!truthy(&Value::B(false)));
+        // a whole number that is not zero is true
+        assert!(truthy(&Value::I(1)));
+        assert!(!truthy(&Value::I(0)));
+        // an empty text is not true
+        assert!(!truthy(&Value::S(Rc::from(""))));
+        assert!(truthy(&Value::S(Rc::from("x"))));
+        // and nothing is not true
+        assert!(!truthy(&Value::N));
     }
 
     #[test]

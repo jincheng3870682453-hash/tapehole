@@ -87,6 +87,22 @@ class Slot:
         return self.value is not UNKNOWN
 
 
+class TupleVal:
+    """A tuple the recorder carries through the program.
+
+    The compiler folds a list of nothing but constants into a tuple when
+    the list is only looked in. The recorder takes it apart again.
+    """
+
+    __slots__ = ("items",)
+
+    def __init__(self, items):
+        self.items = list(items)
+
+    def __repr__(self):
+        return "TupleVal(%r)" % (self.items,)
+
+
 class ListVal:
     """A list the recorder carries through the program.
 
@@ -108,6 +124,45 @@ def plain_const(v):
     return v is None or isinstance(v, (bool, int, float, str))
 
 
+def truth_of(v):
+    """Whether a value counts as true, the way Python says it."""
+    if v is None:
+        return False
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return v != 0
+    if isinstance(v, str):
+        return len(v) > 0
+    if isinstance(v, ListVal):
+        return len(v.items) > 0
+    return True
+
+
+def fmt_text(v):
+    """A value as text, the way Python writes it."""
+    if v is None:
+        return "None"
+    if isinstance(v, bool):
+        return "True" if v else "False"
+    if isinstance(v, float):
+        if v.is_integer() and abs(v) < 1e15:
+            return "%.1f" % v
+        return repr(v)
+    if isinstance(v, str):
+        return v
+    return str(v)
+
+
+def holds(container, item):
+    """Whether a list holds a thing, or whether a text holds a text."""
+    if isinstance(container, (ListVal, TupleVal)):
+        return any(v == item for v in container.items)
+    if isinstance(container, str) and isinstance(item, str):
+        return item in container
+    return UNKNOWN
+
+
 COND_JUMPS = ("POP_JUMP_IF_FALSE", "POP_JUMP_IF_TRUE")
 UNCOND_JUMPS = ("JUMP_FORWARD", "JUMP_BACKWARD", "JUMP_ABSOLUTE",
                 "JUMP_BACKWARD_NO_INTERRUPT")
@@ -115,7 +170,62 @@ LOOP_JUMPS = ("FOR_ITER",)
 NO_STACK = ("RESUME", "NOP", "PRECALL", "COPY_FREE_VARS", "CACHE",
             "MAKE_CELL", "END_FOR", "EXTENDED_ARG")
 LOAD_FAST_OPS = ("LOAD_FAST", "LOAD_FAST_CHECK")
-KNOWN_GLOBALS = ("print", "input", "int", "float", "range", "len")
+KNOWN_GLOBALS = ("print", "input", "int", "float", "range", "len",
+                 "abs", "round", "min", "max", "sum", "bool", "str", "type",
+                 "ord", "chr", "sorted")
+
+# The methods the engine knows, and how many arguments each one takes.
+METHODS = {
+    "upper": (0, 0),
+    "lower": (0, 0),
+    "title": (0, 0),
+    "capitalize": (0, 0),
+    "strip": (0, 1),
+    "lstrip": (0, 1),
+    "rstrip": (0, 1),
+    "split": (0, 1),
+    "rsplit": (0, 1),
+    "join": (1, 1),
+    "replace": (2, 2),
+    "find": (1, 1),
+    "rfind": (1, 1),
+    "count": (1, 1),
+    "startswith": (1, 1),
+    "endswith": (1, 1),
+    "zfill": (1, 1),
+    "removeprefix": (1, 1),
+    "removesuffix": (1, 1),
+    "isdigit": (0, 0),
+    "isalpha": (0, 0),
+    "isspace": (0, 0),
+    "isupper": (0, 0),
+    "islower": (0, 0),
+    "insert": (2, 2),
+    "pop": (0, 1),
+    "remove": (1, 1),
+    "clear": (0, 0),
+    "extend": (1, 1),
+    "index": (1, 1),
+    "reverse": (0, 0),
+    "sort": (0, 0),
+    "copy": (0, 0),
+    "append": (1, 1),
+}
+
+# The functions the engine knows, and how many arguments each one takes.
+BUILTINS = {
+    "abs": (1, 1),
+    "round": (1, 2),
+    "min": (1, 8),
+    "max": (1, 8),
+    "sum": (1, 1),
+    "bool": (1, 1),
+    "str": (1, 1),
+    "type": (1, 1),
+    "ord": (1, 1),
+    "chr": (1, 1),
+    "sorted": (1, 1),
+}
 
 
 def is_cond(op):
@@ -217,6 +327,21 @@ def merge_vars(av, aa, bv, ba):
     return out, outass
 
 
+def merge_modes(a, b):
+    """Two ways may have loaded different things to call.
+
+    The ways meet at the same place in the program, so they normally have
+    loaded the same thing. When they have not, the one with more on it is
+    the one that is kept.
+    """
+    if len(a) == len(b):
+        for x, y in zip(a, b):
+            if x != y:
+                return list(b)
+        return list(a)
+    return list(a) if len(a) > len(b) else list(b)
+
+
 def same_stack(a, b):
     """Whether two stacks hold the same things."""
     if len(a) != len(b):
@@ -255,6 +380,7 @@ class Block:
         self.target = None        # where a jump goes
         self.fall = None          # where a fall-through goes
         self.entry = []           # the stack when the block starts
+        self.modes = []           # the calls waiting to be made
         self.lines = []           # the tape lines of the block
         self.cond_dyn = False     # the branch depends on the human
         self.cond_taken = False   # the branch is taken, when it is fixed
@@ -404,7 +530,7 @@ class Program:
         # never fixed
         for i in range(min(self.nargs, self.nvars)):
             dyn[i] = True
-        sites, vals, entry = self._walk(dyn)
+        sites, vals, entry, entry_modes = self._walk(dyn)
         loop_vars = self._loop_vars()
         list_vars = self._list_vars(vals)
         self.slot = [(len(sites[i]) > 1) or dyn[i] or (i in loop_vars)
@@ -416,6 +542,7 @@ class Program:
                 self.const_val[i] = vals[i][0]
         for b in self.blocks:
             b.entry = entry[b.id]
+            b.modes = entry_modes[b.id]
 
     def _not_known(self, vals):
         """Whether the recorder could not work out what a variable holds.
@@ -494,7 +621,7 @@ class Program:
         return out
 
     def _dyn_pass(self, dyn):
-        sites, _, _ = self._walk(dyn)
+        sites, _, _, _ = self._walk(dyn)
         return [any(sites[i]) for i in range(self.nvars)]
 
     def _walk(self, dyn):
@@ -511,12 +638,14 @@ class Program:
         """
         n = len(self.blocks)
         entry = [None] * n
+        entry_modes = [None] * n
         varval = [None] * n
         varass = [None] * n
         assigns = [None] * n
 
         # the program starts at the first block, with an empty stack
         entry[0] = []
+        entry_modes[0] = []
         varval[0] = [UNKNOWN] * self.nvars
         varass[0] = [False] * self.nvars
 
@@ -528,11 +657,12 @@ class Program:
             bid = todo.pop()
             b = self.blocks[bid]
             stack = list(entry[bid])
+            modes = list(entry_modes[bid])
             vals = list(varval[bid])
             ass = list(varass[bid])
             self._track = {"vals": vals, "ass": ass, "found": []}
             try:
-                self._run_block(b, stack, None)
+                self._run_block(b, stack, modes, None)
             except UnsupportedOp:
                 # this block cannot be translated; it is marked later
                 assigns[bid] = []
@@ -541,17 +671,21 @@ class Program:
             for sid, st in self._exits(b, stack):
                 if entry[sid] is None:
                     entry[sid] = st
+                    entry_modes[sid] = list(modes)
                     varval[sid] = list(vals)
                     varass[sid] = list(ass)
                     todo.append(sid)
                     continue
                 newstack = merge_stack(entry[sid], st)
+                newmodes = merge_modes(entry_modes[sid], modes)
                 newvals, newass = merge_vars(varval[sid], varass[sid],
                                              vals, ass)
                 if (not same_stack(entry[sid], newstack)
+                        or entry_modes[sid] != newmodes
                         or not same_values(varval[sid], newvals)
                         or varass[sid] != newass):
                     entry[sid] = newstack
+                    entry_modes[sid] = newmodes
                     varval[sid] = newvals
                     varass[sid] = newass
                     todo.append(sid)
@@ -561,6 +695,7 @@ class Program:
         for i in range(n):
             if entry[i] is None:
                 entry[i] = []
+                entry_modes[i] = []
                 varval[i] = [UNKNOWN] * self.nvars
                 varass[i] = [False] * self.nvars
                 assigns[i] = []
@@ -572,7 +707,7 @@ class Program:
             for (i, d, v) in assigns[b.id]:
                 sites[i].append(d)
                 vals[i].append(v)
-        return sites, vals, entry
+        return sites, vals, entry, entry_modes
 
     def _exits(self, b, stack):
         """The stacks a block hands to the blocks that can follow it."""
@@ -615,26 +750,27 @@ class Program:
 
     def _global(self, ins):
         name = ins.argval
+        info = self.registry.get(name)
+        if info is not None:
+            # a function of the program itself
+            return info
         if name in KNOWN_GLOBALS:
             return name
         if name not in self.globals:
-            # a builtin such as len or range: nothing to bake in
+            # a builtin the engine does not know: nothing to bake in
             raise UnsupportedOp("the builtin " + str(name), ins.offset)
         val = self.globals[name]
         if isinstance(val, (int, float, str, bool)) or val is None:
             return ("const", name, val)
-        info = self.registry.get(name)
-        if info is not None:
-            return info
         raise UnsupportedOp("the global " + str(name), ins.offset)
 
     def _attr(self, ins):
-        """A method on an object. Only append on a list is known."""
+        """A method on an object."""
         name = ins.argval
-        if name == "append" and ins.arg & 1:
-            # the low bit says the method takes the object as its first
-            # argument, which is how a call to append arrives here
-            return "append"
+        if name in METHODS and "self" in (ins.argrepr or ""):
+            # the method takes the object as its first argument, which is
+            # how a call to it arrives here
+            return ("method", name)
         raise UnsupportedOp("the attribute " + str(name), ins.offset)
 
     def _result(self, mode, args):
@@ -658,6 +794,9 @@ class Program:
         if mode == "len":
             # how long the list is depends on what the program does
             return Slot(UNKNOWN, True)
+        if mode in BUILTINS:
+            # the engine works this out when the program runs
+            return Slot(UNKNOWN, any(a.dyn for a in args))
         if isinstance(mode, tuple) and mode[0] == "const":
             return Slot(mode[2], False)
         return Slot(UNKNOWN, False)
@@ -698,7 +837,7 @@ class Program:
         # first pass: work out every branch, so the layout can be planned
         for b in self.blocks:
             try:
-                self._run_block(b, list(b.entry), None)
+                self._run_block(b, list(b.entry), list(b.modes), None)
             except UnsupportedOp:
                 pass
         order = self._layout()
@@ -707,7 +846,7 @@ class Program:
         for n, b in enumerate(order):
             lines = []
             try:
-                self._run_block(b, list(b.entry), lines)
+                self._run_block(b, list(b.entry), list(b.modes), lines)
             except UnsupportedOp as e:
                 if any(ins.offset in self.executed for ins in b.instrs):
                     raise RecorderError(
@@ -864,9 +1003,8 @@ class Program:
                 return b.fall
         return None
 
-    def _run_block(self, b, stack, out):
+    def _run_block(self, b, stack, modes, out):
         """Walk one block. out=None means: only work out the branch."""
-        modes = []
         for ins in b.instrs:
             op = ins.opname
             if ins.offset in self.fold_skip:
@@ -874,10 +1012,21 @@ class Program:
                 continue
             if op == "LOAD_CONST":
                 if isinstance(ins.argval, tuple):
-                    raise UnsupportedOp("a tuple", ins.offset)
-                stack.append(Slot(ins.argval, False))
-                if out is not None:
-                    out.append(const_line(ins.argval))
+                    # a list of constants that is only looked in is
+                    # folded into a tuple by the compiler
+                    at = self.index_of[ins.offset] + 1
+                    nxt = self.ins[at] if at < len(self.ins) else None
+                    if nxt is None or nxt.opname != "CONTAINS_OP":
+                        raise UnsupportedOp("a tuple", ins.offset)
+                    stack.append(Slot(TupleVal(ins.argval), False))
+                    if out is not None:
+                        for v in ins.argval:
+                            out.append(const_line(v))
+                        out.append("LIST %d" % len(ins.argval))
+                else:
+                    stack.append(Slot(ins.argval, False))
+                    if out is not None:
+                        out.append(const_line(ins.argval))
             elif op == "BUILD_LIST":
                 fold = self.list_folds.get(ins.offset)
                 if fold is not None:
@@ -954,6 +1103,79 @@ class Program:
                 stack.append(Slot(res, aa.dyn or bb.dyn))
                 if out is not None:
                     out.append("CMP %s" % ins.argval)
+            elif op == "COPY":
+                # the value on top of the stack is copied
+                n = ins.arg or 1
+                if n > 0 and len(stack) >= n:
+                    stack.extend(stack[-n:])
+                if out is not None:
+                    out.append("DUP %d" % n)
+            elif op == "TO_BOOL":
+                v = stack.pop() if stack else Slot()
+                res = UNKNOWN
+                if v.known:
+                    res = truth_of(v.value)
+                stack.append(Slot(res, v.dyn))
+                if out is not None:
+                    out.append("TOBOOL")
+            elif op == "UNARY_NEGATIVE":
+                v = stack.pop() if stack else Slot()
+                res = UNKNOWN
+                if v.known and is_num(v.value):
+                    res = -v.value
+                stack.append(Slot(res, v.dyn))
+                if out is not None:
+                    out.append("NEG")
+            elif op == "UNARY_POSITIVE":
+                # the sign is already there
+                pass
+            elif op == "UNARY_NOT":
+                v = stack.pop() if stack else Slot()
+                res = UNKNOWN
+                if v.known:
+                    res = not truth_of(v.value)
+                stack.append(Slot(res, v.dyn))
+                if out is not None:
+                    out.append("NOT")
+            elif op == "FORMAT_SIMPLE":
+                # a piece of text with a value written into it
+                v = stack.pop() if stack else Slot()
+                res = UNKNOWN
+                if v.known and plain_const(v.value):
+                    res = fmt_text(v.value)
+                stack.append(Slot(res, v.dyn))
+                if out is not None:
+                    out.append("FORMAT")
+            elif op == "BUILD_STRING":
+                # the pieces of a piece of text, joined together
+                n = ins.arg
+                parts = []
+                whole = True
+                dyn = False
+                for _ in range(n):
+                    piece = stack.pop() if stack else Slot()
+                    dyn = dyn or piece.dyn
+                    if piece.known and isinstance(piece.value, str):
+                        parts.append(piece.value)
+                    else:
+                        whole = False
+                parts.reverse()
+                stack.append(Slot("".join(parts) if whole else UNKNOWN, dyn))
+                if out is not None:
+                    out.append("CONCAT %d" % n)
+            elif op == "CONTAINS_OP":
+                container = stack.pop() if stack else Slot()
+                item = stack.pop() if stack else Slot()
+                res = UNKNOWN
+                if container.known and item.known:
+                    res = holds(container.value, item.value)
+                if ins.arg == 1 and res is not UNKNOWN:
+                    res = not res
+                stack.append(Slot(res, container.dyn or item.dyn))
+                if out is not None:
+                    out.append("CONTAINS")
+                    if ins.arg == 1:
+                        out.append("NOT")
             elif op in LOOP_JUMPS:
                 # the iterator stays on the stack; the next value goes on top
                 it = stack[-1] if stack else Slot()
@@ -1004,17 +1226,25 @@ class Program:
                     if out is not None:
                         out.append("CALL @p%d %d %d"
                                    % (mode.index, mode.base, n))
-                elif mode == "append":
-                    if n != 1:
-                        raise UnsupportedOp("append with %d arguments" % n,
+                elif isinstance(mode, tuple) and mode[0] == "method":
+                    name = mode[1]
+                    low, high = METHODS[name]
+                    if n < low or n > high:
+                        raise UnsupportedOp("%s with %d arguments" % (name, n),
                                             ins.offset)
                     # the object the method belongs to sits under the
-                    # argument, and the call leaves None behind
-                    if stack:
-                        stack.pop()
-                    stack.append(Slot(None, False))
-                    if out is not None:
-                        out.append("APPEND")
+                    # arguments
+                    recv = stack.pop() if stack else Slot()
+                    if name == "append":
+                        # the call leaves None behind
+                        stack.append(Slot(None, False))
+                        if out is not None:
+                            out.append("APPEND")
+                    else:
+                        stack.append(Slot(UNKNOWN, recv.dyn
+                                          or any(a.dyn for a in args)))
+                        if out is not None:
+                            out.append("METHOD %s %d" % (name, n))
                 else:
                     res = self._result(mode, args)
                     stack.append(res)
@@ -1079,6 +1309,12 @@ class Program:
             if n != 1:
                 raise UnsupportedOp("len with %d arguments" % n, offset)
             out.append("LEN")
+        elif mode in BUILTINS:
+            low, high = BUILTINS[mode]
+            if n < low or n > high:
+                raise UnsupportedOp("%s with %d arguments" % (mode, n),
+                                    offset)
+            out.append("CALLFN %s %d" % (mode, n))
         elif isinstance(mode, tuple) and mode[0] == "const":
             raise UnsupportedOp("a call to " + str(mode[1]), offset)
         else:

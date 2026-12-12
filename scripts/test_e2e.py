@@ -105,6 +105,26 @@ if __name__ == "__main__":
 """
 
 
+LANGUAGE = """def run():
+    name = input("name = ")
+    n = int(input("n = "))
+    print(f"hello {name}, you said {n}")
+    print(name.upper())
+    print(not n)
+    print(n > 0 and n < 100)
+    print(abs(-n))
+    print("yes" if n > 0 else "no")
+    print(sorted([3, 1, 2]))
+    print(n in [1, 2, 3])
+    print(name.replace("a", "A"))
+    return name
+
+
+if __name__ == "__main__":
+    run()
+"""
+
+
 def sh(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, **kw)
 
@@ -401,6 +421,19 @@ def main():
     else:
         for n in ["-4", "0", "3", "9"]:
             check_same(exe, path, n + chr(10), "condition n=%s" % n, failures)
+
+    print("checking that the words of a program follow the answer")
+    # Text, f-strings, not, and, a condition that picks a value, a
+    # method on a text, a few functions, and looking in a list.
+    path, exe, proc = build_program(LANGUAGE, "language", ["bob", "3"])
+    if proc.returncode != 0:
+        failures.append("a program with words in it could not be recorded")
+        print("    FAIL a program with words in it could not be recorded")
+    else:
+        for case in [("bob", "3"), ("amy", "-1"), ("zed", "100")]:
+            stdin_text = chr(10).join(case) + chr(10)
+            check_same(exe, path, stdin_text,
+                       "words %s/%s" % (case[0], case[1]), failures)
 
     print("checking a program with a lot of constants")
     # A program with more than 255 different constants needs the
