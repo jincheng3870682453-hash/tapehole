@@ -413,6 +413,14 @@ class Program:
         self.index = index
         self.entry = entry
         self.ins = list(dis.get_instructions(code, show_caches=False))
+        if any(i.opname in ("PUSH_EXC_INFO", "CHECK_EXC_MATCH")
+               for i in self.ins):
+            # a try block, or a with block: the tape has no way of
+            # catching something that goes wrong, and a program that
+            # quietly does the wrong thing is worse than one that stops
+            raise RecorderError(
+                "the program catches errors, which this recorder cannot "
+                "translate yet")
         self.at = {}
         for i in self.ins:
             self.at[i.offset] = i
@@ -767,9 +775,14 @@ class Program:
     def _attr(self, ins):
         """A method on an object."""
         name = ins.argval
-        if name in METHODS and "self" in (ins.argrepr or ""):
-            # the method takes the object as its first argument, which is
-            # how a call to it arrives here
+        if name not in METHODS:
+            raise UnsupportedOp("the attribute " + str(name), ins.offset)
+        if ins.opname == "LOAD_METHOD":
+            # 3.12 and older: the method is loaded on its own
+            return ("method", name)
+        if "self" in (ins.argrepr or ""):
+            # 3.13: the method takes the object as its first argument,
+            # which is how a call to it arrives here
             return ("method", name)
         raise UnsupportedOp("the attribute " + str(name), ins.offset)
 
@@ -1137,6 +1150,20 @@ class Program:
                 stack.append(Slot(res, v.dyn))
                 if out is not None:
                     out.append("NOT")
+            elif op == "FORMAT_VALUE":
+                # 3.12 and older: a piece of text with a value in it
+                if ins.arg:
+                    # a value written another way, or with a shape given
+                    # to it: the recorder cannot do that yet
+                    raise UnsupportedOp("a text with a value in it",
+                                        ins.offset)
+                v = stack.pop() if stack else Slot()
+                res = UNKNOWN
+                if v.known and plain_const(v.value):
+                    res = fmt_text(v.value)
+                stack.append(Slot(res, v.dyn))
+                if out is not None:
+                    out.append("FORMAT")
             elif op == "FORMAT_SIMPLE":
                 # a piece of text with a value written into it
                 v = stack.pop() if stack else Slot()
