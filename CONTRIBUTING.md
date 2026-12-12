@@ -29,13 +29,12 @@ against Python. It is the same check CI runs.
 
 ## Known gaps
 
-These are the things most likely to come up. They are listed in the README
-too:
-
-- The language coverage is small (see limitation 1 in the README). Function
-  calls, lists and dictionaries are not in the tape yet.
-- Only a single function is recorded.
-- Lists, dictionaries, function calls and `for` loops are not supported yet.
+The current limits are listed in
+[What does not work yet](README.md#what-does-not-work-yet). They include
+dictionaries, classes, exception handling, comprehensions, slicing, calls to
+functions in another file, and general tuple values. The recorder stops with
+a clear error on unsupported code instead of quietly producing something
+wrong.
 
 ## Reporting a bug
 

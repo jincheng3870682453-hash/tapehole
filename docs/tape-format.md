@@ -39,7 +39,7 @@ recorded function, slot 1 the second, and so on.
 | `LIST <n>` | pop `n` values and push them as a list |
 | `SUBSCR` | pop an index and a list, push the thing at that place |
 | `STORESUBSCR` | pop a value, an index and a list, put the value into the list |
-| `LEN` | pop a list, push how many things it holds |
+| `LEN` | pop a list or text, push how many items or characters it holds |
 | `APPEND` | pop a value and a list, add the value to the end of the list |
 | `ITER` | pop a range or a list and push an iterator over it |
 | `NOT` | pop a value, push whether it is false |
@@ -185,7 +185,7 @@ nothing.
 | `JMP2C <cmp> <a> <k> <yes> <no>` | the same, against a whole number |
 | `INCRJMP <cmp> <d> <b> <k> <yes> <no>` | slot `d` += `k`, then compare slot `d` <cmp> slot `b` |
 | `INCRJMPC <cmp> <d> <k> <m> <yes> <no>` | slot `d` += `k`, then compare slot `d` <cmp> the whole number `m` |
-| `FORISTORE <slot> <line>` | take the next number of the iterator into `slot`; jump to `line` when there is none |
+| `FORISTORE <slot> <line>` | take the next item of the iterator into `slot`; jump to `line` when there is none |
 | `MOVE <dst> <src>` | slot `dst` = slot `src` |
 | `SET <dst> <k>` | slot `dst` = the whole number `k` |
 | `PRINTD <n>` | pop `n` values and print them, space separated, without leaving a None behind |

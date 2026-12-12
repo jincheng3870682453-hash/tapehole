@@ -151,13 +151,12 @@ branch an `if` takes, follow the answer.
 
 ## 7. What does not work yet
 
-**Dictionaries, classes, exceptions.** The recorder can translate arithmetic,
-comparisons, `%`, `print`, `input`, `int()`, `float()`, `range()`,
-`len()`, local variables, `while` loops, `for` loops over a range or a
-list, lists with `append`, reading and writing a place in a list,
-`if`/`else`, and functions of the program's own, recursion included.
-Anything else stops the recorder with a clear error instead of quietly
-producing something wrong.
+**Dictionaries, classes, exceptions, comprehensions, slicing, general tuple
+values, and calls to functions in another file.** The supported operations
+are listed in `docs/tape-format.md`. They include functions and recursion,
+lists, f-strings, Boolean operations, conditional expressions, text and list
+methods, and `in`. Anything outside that coverage stops the recorder with a
+clear error instead of quietly producing something wrong.
 
 **A branch that was never taken.** If a branch needs code the recorder cannot
 translate, and the sample run never went down that road, the tape marks it:
@@ -178,9 +177,9 @@ In order of value:
 
 **1. Widen what can be recorded.** The jumps, the functions and the lists are
 in the tape, so the next thing is more of the language: dictionaries,
-classes, exceptions, and `bool()`. Each one unlocks a new class of programs
-that can be shipped this way, and each one also removes a possible `UNREC`
-mark.
+classes, exceptions, and comprehensions. Each one unlocks a new class of
+programs that can be shipped this way, and each one also removes a possible
+`UNREC` mark.
 
 **2. Let the gate learn from the program.** Right now the hole type comes
 from the source code at recording time. Once the engine knows how a value is
@@ -192,7 +191,3 @@ prompts. A form (labels, defaults, ranges, and the accepted type shown next
 to the field) is what makes this usable by someone who does not read code.
 That is the shape of the product: a tool that was written once and is filled
 in many times.
-
-**4. Make it one command.** `tapehole build app.py -o app.exe` should do
-the record and the compile without anyone needing to know that Rust is
-involved.

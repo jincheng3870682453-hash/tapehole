@@ -189,11 +189,12 @@ Repo: https://github.com/jincheng3870682453-hash/tapehole
 Same body, but open with the Rust side:
 
 ```text
-The engine is about 1,800 lines of dependency-free Rust. It walks a plain-text
+The engine is a small, dependency-free Rust program. It walks a plain-text
 tape of instructions with a program counter, so a jump in the tape is a jump
-in the program rather than a loop written out again and again. At the INPUT
-instruction it reads a line, and at TOINT / TOFLOAT it parses the value in
-native code and exits with code 2 if it does not fit the type.
+in the program rather than a loop written out again and again. At each INPUT
+instruction it reads a line, converts and checks it against the hole's
+declared or overridden type in native code, and exits with code 2 when it
+does not fit.
 
 The recording is embedded into the binary with include_str! and a build.rs, so
 the produced executable needs nothing beside it. cargo test covers the

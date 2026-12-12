@@ -49,7 +49,7 @@ between them. Where your program asked a human for something, the recording
 leaves a hole instead of the answer. The recording is then compiled into a
 Rust engine, and the result is one file.
 
-So the source is not needed to build it, and the result does not need Python.
+So the source is not needed to run it, and the result does not need Python.
 But it is not a source-to-machine-code compiler. It compiles behavior: what
 the program did, not what it says. That is the whole limit of the thing, and
 it is worth saying plainly. It works for programs whose shape does not change
@@ -244,33 +244,58 @@ take it.
 
 ## Inside
 
-The recording is a plain text file, and it is worth opening.
+The recording is a plain text file, and it is worth opening. This is the whole
+35-instruction tape recorded from `examples/demo.py`:
 
 ```
-SLOTS 3
-C s 6e203d20           <- "n = "
-INPUT int              <- the hole: an integer
+SLOTS 5
+C s 6e616d65203d20
+INPUT
 STORED 0
-SET 1 0
-SET 2 0
-JMPF2 < 2 0 10         <- is k < n?
-SLOTOP + 1 1 2         <- total = total + k
-INCRJMP < 2 0 1 8 10   <- k = k + 1; again if k < n
-C s 6f7574203d         <- "out ="
+C s 6e203d20
+INPUT int
+STORED 1
+C s 72617465203d20
+INPUT float
+STORED 2
+C f 0.0
+STORED 3
+SET 4 0
+JMPF2C < 4 5 24
+OP1CCMP % == 4 2 0
+JMPF 31
+LOADD 3
+OP2 * 4 2
 LOADD 1
+OP *
+OP +
+STOREDJ 3 23
+INCRJMPC < 4 1 5 15 24
+C s 68656c6c6f
+LOADD 0
+PRINTD 2
+C s 746f74616c203d
+LOADD 3
 PRINTD 2
 RET
+LOADD 3
+OP2 * 4 2
+LOADD 1
+OP *
+OP -
+STOREDJ 3 23
 ```
 
-Two things make that work. `LOADD` instead of a constant, so the tape says
-"slot 0" rather than the number 4, and the same binary takes 7 tomorrow. And
-the jumps, so the loop body is written down once.
+The holes and the jumps make that work. `LOADD 0` reads the name from slot 0
+rather than baking in the sample answer, and `INPUT int` leaves a checked hole
+for `n`. The jumps keep the loop and its other branch in the same executable,
+so different numbers produce different answers.
 
-The recorder also joins up what belongs together. `SLOTOP` is
-`total = total + k` in one instruction instead of four, and `INCRJMP` counts
-up and decides whether to go round again in one more. A loop that ends with
-an assignment carries the jump back with it, so it does not need a jump of
-its own.
+The recorder also joins up what belongs together. `JMPF2C` compares the loop
+counter with 5 and jumps when the loop is over. `OP1CCMP` works out
+`k % 2 == 0` in one instruction. `STOREDJ` stores the new total and carries
+the jump to the next test, while `INCRJMPC` counts up and decides whether to
+go round again.
 
 Three files do the work:
 
